@@ -1,0 +1,24 @@
+# A tag <plugin id>-v<version> (e.g. zigbee2mqtt-v0.1.0) makes a GitHub release with that plugin's zip.
+# plugins.toml points at it: releases/download/<tag>/<plugin id>.zip
+name: release a plugin
+on:
+  push:
+    tags: ["*-v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: build and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          PLUGIN="${TAG%-v*}"
+          VERSION="${TAG##*-v}"
+          python tools/build_zips.py "$PLUGIN"
+          FOUND=$(python -c "import json,glob;print([json.load(open(p))['version'] for p in glob.glob('*/*/plugin.json') if json.load(open(p))['id']=='$PLUGIN'][0])")
+          if [ "$FOUND" != "$VERSION" ]; then echo "plugin.json says $FOUND, the tag $VERSION"; exit 1; fi
+          gh release create "$TAG" "dist/$PLUGIN.zip" --title "$PLUGIN $VERSION" --notes "The $PLUGIN plugin, version $VERSION. Install it in the toolbox: Plugins → Get plugins."
