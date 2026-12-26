@@ -27,7 +27,8 @@ class FakeShellies:
         if path == "/shelly":
             return httpx.Response(200, json={"type": "SHSW-PM", "mac": "AA"} if host == GEN1 else
                                   {"gen": 2, "name": "Desk plug" if host == PLUG else None,
-                                   "id": "shellyplusplugs-aa" if host == PLUG else "shellyrgbw-bb", "mac": "C82E180A7B00",
+                                   "id": "shellyplusplugs-aa" if host == PLUG else "shellyrgbw-bb",
+                                   "mac": "C82E180A7B00",
                                    "model": "SNPL-00112EU" if host == PLUG else "SNDC-0D4P10WW"})
         if self.password and not self._logged_in(host, request):
             return httpx.Response(401, headers={} if host == GEN1 else {

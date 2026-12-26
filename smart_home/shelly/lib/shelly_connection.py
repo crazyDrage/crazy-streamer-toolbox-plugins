@@ -164,7 +164,7 @@ class ShellyConnection(ConnectionBase):
                                                            "address below")
         local = [device for device in devices if not device.cloud]
         answers = await asyncio.gather(*(self.api.find(device.address) for device in local), return_exceptions=True)
-        for device, answer in zip(local, answers):
+        for device, answer in zip(local, answers, strict=True):
             if isinstance(answer, ShellyDevice):
                 self.book.put(answer)
                 self._reach[device.key] = "answers"

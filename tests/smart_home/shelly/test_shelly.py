@@ -236,7 +236,7 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
         found = await self.connection.cloud_devices()
         self.assertEqual([(f"cloud:{CLOUD_ID}", 1, "SHSW-PM")], [(d.key, d.gen, d.model) for d in found])
         await self.connection.add(found[0])
-        self.assertIn((f"SHSW-PM", "SHSW-PM · cloud · Shelly Cloud"), self.connection.status.facts)
+        self.assertIn(("SHSW-PM", "SHSW-PM · cloud · Shelly Cloud"), self.connection.status.facts)
         await self._box(SwitchShelly).run(f"cloud:{CLOUD_ID}", "toggle", back_after="3")
         self.assertEqual([("/v2/devices/api/set/switch", {"id": CLOUD_ID, "channel": 0, "on": False,
                                                           "toggle_after": 3.0})], self.cloud.calls)
