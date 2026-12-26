@@ -34,12 +34,12 @@ class SwitchShelly(ShellyBox):
         on = not channels[part]["on"] if state == "toggle" else state == "on"
         if shelly.cloud:
             if kind == "switch":
-                await self.api.cloud.switch(shelly, int(number), on, seconds)
+                await self.api.cloud_for(shelly).switch(shelly, int(number), on, seconds)
             else:
                 fields: dict[str, Any] = {"on": on}
                 if seconds is not None:
                     fields["toggle_after"] = seconds
-                await self.api.cloud.light(shelly, int(number), **fields)
+                await self.api.cloud_for(shelly).light(shelly, int(number), **fields)
         elif shelly.gen == 1:
             params: dict[str, Any] = {"turn": state}
             if seconds is not None:

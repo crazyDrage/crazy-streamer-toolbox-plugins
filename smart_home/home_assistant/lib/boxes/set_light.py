@@ -17,7 +17,8 @@ class SetLight(HomeAssistantBox):
     async def run(self, entity: str, brightness: str = "", color: str = "", kelvin: str = "",
                   seconds: str = "") -> None:
         self.need_on()
-        data: dict[str, Any] = {"entity_id": self.entity_id(entity)}
+        api, entity_id = self.entity(entity)
+        data: dict[str, Any] = {"entity_id": entity_id}
         level = LightValues.number(brightness, "Brightness", 0, 100)
         if level is not None:
             data["brightness_pct"] = round(level)
@@ -30,4 +31,4 @@ class SetLight(HomeAssistantBox):
         transition = LightValues.number(seconds, "Seconds", 0, 3600)
         if transition is not None:
             data["transition"] = transition
-        await self.api.service("light", "turn_on", data)
+        await api.service("light", "turn_on", data)

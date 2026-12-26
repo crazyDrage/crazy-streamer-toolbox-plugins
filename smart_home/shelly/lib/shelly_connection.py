@@ -18,10 +18,14 @@ from .boxes.get_shelly_state import GetShellyState
 from .boxes.send_shelly_command import SendShellyCommand
 from .boxes.set_shelly_light import SetShellyLight
 from .boxes.switch_shelly import SwitchShelly
+from .cloud_account import CloudAccount
+from .cloud_account_book import CloudAccountBook
 from .device_book import DeviceBook
 from .shelly_api import ShellyApi
+from .shelly_cloud import ShellyCloud
 from .shelly_device import ShellyDevice
 from .shelly_finder import ShellyFinder
+from .shelly_keys import MAIN
 from .shelly_socket import ShellySocket
 from .shelly_status import ShellyStatus
 from .shelly_watcher import ShellyWatcher
@@ -42,8 +46,9 @@ class ShellyConnection(ConnectionBase):
     a list on the tab (DeviceBook): searched in the network, added by address, or taken from Shelly Cloud.
 
     Gen 2+ Shellys in the network get a live line (ShellySocket): what changes comes at once, and button
-    pushes too. The others are looked at every few seconds (ShellyWatcher). The password and the cloud key are
-    kept in their own files (the plugin's keys), never in toolbox.toml.
+    pushes too. The others are looked at every few seconds (ShellyWatcher). The passwords (a shared one, and an
+    own one per Shelly where it differs) and the keys of the Shelly Cloud accounts (as many as he has) are kept
+    in their own files (ShellyKeys), never in toolbox.toml.
 
     Each Shelly is known by its MAC: when the router gives one a new address, the network is searched for its
     MAC and the list (and its live line) follows it to the new address.
@@ -56,17 +61,18 @@ class ShellyConnection(ConnectionBase):
     kind = "smart_home"
     retry_when_down = True
 
-    def __init__(self, api: ShellyApi, password: SecretFile, cloud_key: SecretFile, book: DeviceBook,
+    def __init__(self, api: ShellyApi, book: DeviceBook, accounts: CloudAccountBook,
                  watcher: ShellyWatcher, finder: ShellyFinder,
                  pressed: Callable[[str, dict[str, Any]], None] = lambda key, event: None,
                  make_socket: Callable[..., ShellySocket] = ShellySocket,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 make_cloud: Callable[[SecretFile], ShellyCloud] = ShellyCloud) -> None:
         super().__init__({"devices": "", "username": "admin", "every": "2", "cloud_server": ""})
         self.api = api
         self.book = book
+        self.accounts = accounts
         self.finder = finder
-        self._password = password
-        self._cloud_key = cloud_key
+        self._make_cloud = make_cloud
         self._watcher = watcher
         self._pressed = pressed
         self._make_socket = make_socket
@@ -82,24 +88,19 @@ class ShellyConnection(ConnectionBase):
                                                                    "newer ones always use admin"),
                 SettingField("every", "Look for changes every ... seconds",
                              hint="Shellys without a live line (gen 1, Shelly Cloud), for the trigger Shelly "
-                                  "changed; 0: never"),
-                SettingField("cloud_server", "Shelly Cloud server",
-                             hint="Only for Shelly Cloud: Shelly app → User settings → Authorization cloud key "
-                                  "shows it, e.g. shelly-103-eu.shelly.cloud")]
+                                  "changed; 0: never")]
 
     def add_gui_settings(self) -> None:
         from streamer_toolbox.gui.components.secret_input import SecretInput
 
+        from .cloud_accounts_view import CloudAccountsView
         from .shelly_devices_view import ShellyDevicesView
-        SecretInput(self._password, "Password")
-        ui.label("Only if your Shellys have a login (all the same password). Saved in its own file, never shown "
-                 "again.").classes("text-xs opacity-60")
-        ShellyDevicesView(self).build()
-        with ui.expansion("Shelly Cloud (for Shellys outside your network)", icon="cloud").classes("w-full"):
-            SecretInput(self._cloud_key, "Authorization cloud key")
-            ui.label("Shelly app → User settings → Authorization cloud key: copy the key here and the server into "
-                     "Shelly Cloud server above. The cloud takes one call a second, so it is slower than your "
-                     "network; Shellys at home are better added from the network.").classes("text-xs opacity-60")
+        SecretInput(self.api.keys.shared, "Password (the one most of your Shellys share)")
+        ui.label("Only if your Shellys have a login. A Shelly with another password gets its own: the key button "
+                 "on its row. Saved in their own files, never shown again.").classes("text-xs opacity-60")
+        view = ShellyDevicesView(self)
+        view.build()
+        CloudAccountsView(self, view).build()
 
     # --- what the tab's device list does ---
 
@@ -133,9 +134,52 @@ class ShellyConnection(ConnectionBase):
             await self.reload()
         return moved
 
-    async def cloud_devices(self) -> list[ShellyDevice]:
-        self.api.cloud.server = str(self._settings.get("cloud_server") or "")
-        return await self.api.cloud.devices()
+    async def set_password(self, key: str, password: str) -> None:
+        """A Shelly's own password ("" takes it away: it uses the shared one again)."""
+        self.api.keys.device(key).write(password)
+        await self.reload()
+
+    def has_own_password(self, key: str) -> bool:
+        return bool(self.api.keys.device(key).read_or_empty())
+
+    # --- Shelly Cloud accounts ---
+
+    async def cloud_devices(self, account_id: str) -> list[ShellyDevice]:
+        self._sync_clouds()
+        cloud = self.api.clouds.get(account_id)
+        if cloud is None:
+            raise ValueError("That Shelly Cloud account isn't on the list any more")
+        return await cloud.devices()
+
+    def add_account(self, name: str, server: str) -> CloudAccount:
+        account = self.accounts.add(name, server)
+        self._sync_clouds()
+        return account
+
+    def change_account(self, account_id: str, name: str | None = None, server: str | None = None) -> None:
+        self.accounts.change(account_id, name, server)
+        self._sync_clouds()
+
+    async def remove_account(self, account_id: str) -> None:
+        """Takes the account off the list with its key; its Shellys stay on the list (they say their account
+        is gone) until he removes them or adds the account again."""
+        self.api.keys.cloud(account_id).write("")
+        self.accounts.remove(account_id)
+        await self.reload()
+
+    def account_name(self, account_id: str) -> str:
+        found = self.accounts.get(account_id or MAIN)
+        return found.name if found else "a Shelly Cloud account that is gone"
+
+    def _sync_clouds(self) -> None:
+        """api.clouds follows the list of accounts (a ShellyCloud each, kept while its account is there: it
+        keeps its one-call-a-second pace)."""
+        clouds = {}
+        for account in self.accounts.accounts():
+            cloud = self.api.clouds.get(account.id) or self._make_cloud(self.api.keys.cloud(account.id))
+            cloud.server, cloud.account = account.server, account.id
+            clouds[account.id] = cloud
+        self.api.clouds = clouds
 
     def reach(self, key: str) -> str:
         return self._reach.get(key, "")
@@ -154,6 +198,8 @@ class ShellyConnection(ConnectionBase):
     async def start(self) -> None:
         await self._close()
         self._take_old_list()
+        self.accounts.take_old(str(self._settings.get("cloud_server") or ""),
+                               bool(self.api.keys.cloud(MAIN).read_or_empty()))
         status = await self._check(self._settings)
         self.api.devices = {device.key: device for device in self.book.devices()}
         self._set_status(status)
@@ -179,7 +225,7 @@ class ShellyConnection(ConnectionBase):
         except ValueError as e:
             return ConnectionStatus(ConnectionState.ERROR, str(e))
         self.api.username = str(settings.get("username") or "admin").strip() or "admin"
-        self.api.cloud.server = str(settings.get("cloud_server") or "")
+        self._sync_clouds()
         devices = self.book.devices()
         if not devices:
             return ConnectionStatus(ConnectionState.ERROR, "No Shelly yet: search your network or add one by its "
@@ -191,14 +237,14 @@ class ShellyConnection(ConnectionBase):
                 self._reach[device.key] = f"answers (moved here from {device.was[-1]})"
         for device in devices:
             if device.cloud:
-                self._reach[device.key] = "Shelly Cloud" if self.api.cloud.ready else \
-                    "Shelly Cloud isn't set up (server and key below)"
+                self._reach[device.key] = self._cloud_reach(device)
         return self._status_now()
 
     async def _ask(self, local: list[ShellyDevice]) -> list[ShellyDevice]:
         """Asks each Shelly at its address; returns those that have a MAC and don't answer there (or another
         Shelly does)."""
-        answers = await asyncio.gather(*(self.api.find(device.address) for device in local), return_exceptions=True)
+        answers = await asyncio.gather(*(self.api.find(device.address, password=self.api.password_of(device))
+                                         for device in local), return_exceptions=True)
         away = []
         for device, answer in zip(local, answers, strict=True):
             if isinstance(answer, ShellyDevice):
@@ -214,6 +260,14 @@ class ShellyConnection(ConnectionBase):
             else:
                 raise answer
         return away
+
+    def _cloud_reach(self, device: ShellyDevice) -> str:
+        try:
+            cloud = self.api.cloud_for(device)
+        except ValueError as e:
+            return str(e)
+        return "Shelly Cloud" if cloud.ready else \
+            f"{self.account_name(cloud.account)} isn't set up (its server and key, under Shelly Cloud below)"
 
     def _answers(self, key: str) -> bool:
         return self._reach.get(key, "").startswith("answers")
@@ -260,7 +314,7 @@ class ShellyConnection(ConnectionBase):
     def _status_now(self) -> ConnectionStatus:
         devices = self.book.devices()
         working = [d for d in devices if self._answers(d.key) or self._reach.get(d.key) in (LIVE, "Shelly Cloud")]
-        facts = tuple((d.name, f"{d.model or '?'} · {'cloud' if d.cloud else d.address}"
+        facts = tuple((d.name, f"{d.model or '?'} · {self.account_name(d.account) if d.cloud else d.address}"
                                f"{f' · {d.mac_text}' if d.mac and not d.cloud else ''} · "
                                f"{self._reach.get(d.key) or 'not asked yet'}") for d in devices)
         missing = [f"{d.name}: {self._reach[d.key]}" for d in devices if d not in working and d.key in self._reach]
@@ -270,7 +324,7 @@ class ShellyConnection(ConnectionBase):
 
     def _open(self, device: ShellyDevice) -> None:
         key = device.key
-        socket = self._make_socket(device.address, self._password,
+        socket = self._make_socket(device.address, self.api.password_of(device),
                                    lambda status: self._status_in(key, status),
                                    lambda event: self._event_in(key, event),
                                    lambda live, why: self._live(key, live, why))

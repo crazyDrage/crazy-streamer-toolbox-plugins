@@ -15,7 +15,8 @@ Connections → Shelly:
    search.
 2. Each Shelly gets a **name** in the list: type a new one (it is the name in boxes and triggers). The pen
    button gives the Shelly itself that name too (what its app shows).
-3. Only if your Shellys have a login: type the password (the same for all). Newer Shellys always use the user
+3. Only if your Shellys have a login: type the password most of them share. A Shelly with another password
+   gets its own: the key button on its row (empty: the shared one again). Newer Shellys always use the user
    `admin`; for old (gen 1) ones the user name is a setting.
 4. Press Connect (or switch it on). The tab shows each Shelly and how it is reached:
    - **live**: a gen 2+ Shelly in your network keeps a live line open (its websocket). What changes comes at
@@ -25,9 +26,10 @@ Connections → Shelly:
 
 ### Shelly Cloud
 
-For a Shelly that isn't in your network. In the Shelly app: User settings → Authorization cloud key. Copy the
-server (e.g. `shelly-103-eu.shelly.cloud`) into **Shelly Cloud server** and the key into the field under
-**Shelly Cloud**; then **Get them from Shelly Cloud** lists your account's Shellys. The cloud takes one call a
+For a Shelly that isn't in your network, as many accounts as you have. In the Shelly app: User settings →
+Authorization cloud key. Under **Shelly Cloud** give the account a name and its server (e.g.
+`shelly-103-eu.shelly.cloud`), **Add account**, paste its key; then **Get its Shellys** lists them. An account
+from 0.2 (the old server field and key) is on the list already. The cloud takes one call a
 second and is looked at every 15 seconds, so a Shelly at home is better added from the network. Through the
 cloud: Switch, Set light and Get state (not Send command). The key changes when the account's password does.
 

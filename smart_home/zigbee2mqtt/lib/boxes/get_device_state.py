@@ -11,7 +11,8 @@ class GetDeviceState(ZigbeeBox):
 
     async def run(self, device: str) -> dict[str, Any]:
         self.need_on()
-        data = await self.bridge.state(device)
+        bridge, name = self.bridges.pick(device)
+        data = await bridge.state(name)
         state = str(data.get("state", ""))
         raw = data.get("brightness")
         brightness = round(raw / 2.54) if isinstance(raw, (int, float)) else 0

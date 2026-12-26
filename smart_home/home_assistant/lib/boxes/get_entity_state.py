@@ -11,7 +11,8 @@ class GetEntityState(HomeAssistantBox):
 
     async def run(self, entity: str) -> dict[str, Any]:
         self.need_on()
-        answer = await self.api.state(self.entity_id(entity))
+        api, entity_id = self.entity(entity)
+        answer = await api.state(entity_id)
         attributes = answer.get("attributes") or {}
         state = str(answer.get("state", ""))
         return {"state": state, "on": state == "on", "name": str(attributes.get("friendly_name", "")),

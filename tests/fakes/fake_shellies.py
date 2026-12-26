@@ -18,6 +18,7 @@ class FakeShellies:
         self.calls: list[tuple[str, str, dict]] = []
         self.down: set[str] = set()
         self.password = ""
+        self.passwords: dict[str, str] = {}  # a Shelly with another password than `password`
         self.plug_on = False
         self.moved: dict[str, str] = {}
         self.transport = httpx.MockTransport(self._answer)
@@ -34,7 +35,8 @@ class FakeShellies:
                                    "id": "shellyplusplugs-aa" if host == PLUG else "shellyrgbw-bb",
                                    "mac": MACS[host],
                                    "model": "SNPL-00112EU" if host == PLUG else "SNDC-0D4P10WW"})
-        if self.password and not self._logged_in(host, request):
+        wanted = self.passwords.get(host, self.password)
+        if wanted and not self._logged_in(host, request, wanted):
             return httpx.Response(401, headers={} if host == GEN1 else {
                 "WWW-Authenticate": 'Digest qop="auth", realm="shelly", nonce="60dc59c6", algorithm=SHA-256'})
         if host == GEN1:
@@ -64,10 +66,11 @@ class FakeShellies:
         self.calls.append((GEN1, path, params))
         return httpx.Response(200, json={"ison": True})
 
-    def _logged_in(self, host: str, request: httpx.Request) -> bool:
+    @staticmethod
+    def _logged_in(host: str, request: httpx.Request, password: str) -> bool:
         login = request.headers.get("Authorization", "")
         if host == GEN1:
-            return login == httpx.BasicAuth("admin", self.password)._auth_header
+            return login == httpx.BasicAuth("admin", password)._auth_header
         return login.startswith('Digest username="admin"') and "response=" in login
 
     @staticmethod

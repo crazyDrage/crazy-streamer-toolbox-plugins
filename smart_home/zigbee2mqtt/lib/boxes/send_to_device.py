@@ -21,4 +21,5 @@ class SendToDevice(ZigbeeBox):
                 raise ValueError(f"Data must be an object like {{\"state\": \"ON\"}}, not {data!r}") from None
         if not isinstance(data, dict) or not data:
             raise ValueError("Data must be an object with at least one value")
-        await self.bridge.send(device, data)
+        bridge, name = self.bridges.pick(device)
+        await bridge.send(name, data)

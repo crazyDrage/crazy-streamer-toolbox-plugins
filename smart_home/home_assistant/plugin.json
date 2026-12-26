@@ -1,7 +1,7 @@
 {
   "id": "home_assistant",
   "name": "Home Assistant",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api_version": 9,
   "description": "Everything set up in Home Assistant (Zigbee, Tuya, Hue, Shelly, ...): switch it, set lights, call any service and read a state, with one token.",
   "author": "crazyDrage & Hex",

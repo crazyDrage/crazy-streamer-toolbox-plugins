@@ -13,9 +13,13 @@ class CallService(HomeAssistantBox):
     outputs = {"changed": "list"}
     hints = {"service": "domain.service, like scene.turn_on or fan.set_percentage",
              "entity": "Empty: none (or put entity_id into the data)",
-             "data": 'An object, e.g. {"percentage": 50}; empty: none'}
+             "data": 'An object, e.g. {"percentage": 50}; empty: none',
+             "server": "Which Home Assistant, when there is no entity; empty: the first one"}
 
-    async def run(self, service: str, entity: str = "", data: Any = "") -> dict[str, Any]:
+    def more_options(self) -> dict:
+        return {"server": self.servers.server_names}
+
+    async def run(self, service: str, entity: str = "", data: Any = "", server: str = "") -> dict[str, Any]:
         self.need_on()
         domain, _, action = str(service or "").strip().partition(".")
         if not domain or not action:
@@ -28,6 +32,9 @@ class CallService(HomeAssistantBox):
         if not isinstance(data, dict):
             raise ValueError("Data must be an object")
         if str(entity or "").strip():
-            data = {**data, "entity_id": self.entity_id(entity)}
-        answer = await self.api.service(domain, action, data)
+            api, entity_id = self.entity(entity)
+            data = {**data, "entity_id": entity_id}
+        else:
+            api = self.servers.apis[self.servers.server(server)]
+        answer = await api.service(domain, action, data)
         return {"changed": answer if isinstance(answer, list) else []}

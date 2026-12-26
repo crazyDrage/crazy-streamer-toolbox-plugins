@@ -33,8 +33,6 @@ class ShellyDevicesView:
         with ui.row().classes("items-center gap-2"):
             ui.button("Search my network", icon="search",
                       on_click=lambda e: self._busy(e.sender, self._search())).props("no-caps outline dense")
-            ui.button("Get them from Shelly Cloud", icon="cloud_download",
-                      on_click=lambda e: self._busy(e.sender, self._from_cloud())).props("no-caps outline dense")
         self._results()
 
     @ui.refreshable_method
@@ -50,7 +48,7 @@ class ShellyDevicesView:
                 name = ui.input("Name", value=device.name).props("dense outlined").classes("w-48")
                 name.on("keydown.enter", lambda _, d=device, n=name: self._rename(d, n.value))
                 name.on("blur", lambda _, d=device, n=name: self._rename(d, n.value))
-                where = "Shelly Cloud" if device.cloud else device.address
+                where = self._connection.account_name(device.account) if device.cloud else device.address
                 reach = self._connection.reach(device.key) or "not asked yet"
                 with ui.column().classes("gap-0 flex-1").style("min-width: 14rem"):
                     ui.label(f"{device.model or '?'} · gen {device.gen} · {where} · {reach}") \
@@ -60,6 +58,12 @@ class ShellyDevicesView:
                             .tooltip("Stays when your router gives it a new address: the toolbox then finds it "
                                      "again by this")
                 if not device.cloud:
+                    own = self._connection.has_own_password(device.key)
+                    ui.button(icon="key",
+                              on_click=lambda _, d=device: self._password(d)) \
+                        .props(f"flat dense round {'color=primary' if own else 'color=grey'}") \
+                        .tooltip("Its own password (it has one)" if own else
+                                 "Its own password, if it doesn't use the shared one")
                     ui.button(icon="drive_file_rename_outline",
                               on_click=lambda e, d=device, n=name:
                               self._busy(e.sender, self._name_on_device(d, n.value))) \
@@ -81,7 +85,7 @@ class ShellyDevicesView:
         for device in new:
             with ui.row().classes("items-center no-wrap gap-2 w-full"):
                 what = device.name if device.name.startswith(device.model) else f"{device.name} · {device.model}"
-                where = "Shelly Cloud" if device.cloud else \
+                where = self._connection.account_name(device.account) if device.cloud else \
                     f"{device.address}{f' · MAC {device.mac_text}' if device.mac else ''}"
                 ui.label(f"{what} · gen {device.gen} · {where}").classes("text-sm flex-1")
                 ui.button("Add", icon="add", on_click=lambda e, d=device: self._busy(e.sender, self._add_found(d))) \
@@ -103,11 +107,36 @@ class ShellyDevicesView:
         self._found_where = "Your network"
         self._refresh()
 
-    async def _from_cloud(self) -> None:
-        self._found = await self._connection.cloud_devices()
+    async def from_cloud(self, account_id: str) -> None:
+        self._found = await self._connection.cloud_devices(account_id)
         self._moved = []
-        self._found_where = "Shelly Cloud"
+        self._found_where = self._connection.account_name(account_id)
         self._results.refresh()
+
+    def _password(self, device: ShellyDevice) -> None:
+        """A window for the Shelly's own password: saved, it connects again with it; empty takes it away."""
+        with ui.dialog() as dialog, ui.card().classes("w-[26rem] max-w-full gap-2"):
+            ui.label(f"{device.name}: its own password").classes("text-lg font-semibold")
+            ui.label("Only if this Shelly has another password than the shared one. Empty and Save: it uses the "
+                     "shared one again.").classes("text-sm")
+            if self._connection.has_own_password(device.key):
+                ui.label("It has one (not shown).").classes("text-xs text-positive")
+            field = ui.input("Its password", password=True, password_toggle_button=True) \
+                .props("dense outlined autocomplete=new-password autofocus").classes("w-full")
+
+            async def save() -> None:
+                await self._connection.set_password(device.key, str(field.value or ""))
+                dialog.close()
+                ui.notify(f"{device.name} uses its own password now" if field.value else
+                          f"{device.name} uses the shared password again", type="positive")
+                self._refresh()
+
+            field.on("keydown.enter", lambda e: self._busy(e.sender, save()))
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
+                ui.button("Save", icon="key", on_click=lambda e: self._busy(e.sender, save())) \
+                    .props("unelevated no-caps")
+        dialog.open()
 
     async def _add_found(self, device: ShellyDevice) -> None:
         await self._connection.add(device)
@@ -132,6 +161,9 @@ class ShellyDevicesView:
 
     async def _remove(self, device: ShellyDevice) -> None:
         await self._connection.remove(device.key)
+        self._refresh()
+
+    def refresh(self) -> None:
         self._refresh()
 
     def _refresh(self) -> None:

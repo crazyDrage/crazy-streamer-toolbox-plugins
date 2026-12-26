@@ -5,9 +5,13 @@ Smart Life, Hue, Shelly, ... One connection reaches all of it.
 
 ## Set up
 
-1. Connections → Home Assistant: the address you open Home Assistant at (e.g. `http://homeassistant.local:8123`).
-   **Search my network** looks for it (port 8123); **Use** fills it in.
-2. **Log in with Home Assistant** opens its own login page. After logging in, the toolbox makes itself a
+1. Connections → Home Assistant: a name and the address you open Home Assistant at (e.g.
+   `http://homeassistant.local:8123`), **Add**. **Search my network** looks for them (port 8123). As many Home
+   Assistants as you have, each with its own token; the one from 0.2 is on the list already.
+   An entity of the first one is named as Home Assistant names it (`light.desk`), one of another with that
+   server's id in front (`office:light.desk`): the pickers show which. Call service has a **server** field for
+   a call without an entity. The trigger's data has `server` too.
+2. **Log in with this Home Assistant** opens its own login page. After logging in, the toolbox makes itself a
    long-lived token (it shows under your profile → Security, where you can take it away). Or by hand: your
    profile → Security → Long-lived access tokens → Create token, paste it and press Save.
 3. Press Connect. The tab shows the live line: changes come at once (the trigger below).

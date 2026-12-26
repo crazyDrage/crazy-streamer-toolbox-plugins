@@ -20,6 +20,7 @@ class ShellyDevice:
     cloud: bool = False
     mac: str = ""
     was: tuple[str, ...] = ()
+    account: str = ""  # a Shelly Cloud one: the id of its account (CloudAccount)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "mac", self.clean_mac(self.mac) or self.clean_mac(self.id))
@@ -72,4 +73,5 @@ class ShellyDevice:
         was = data.get("was") or ()
         return ShellyDevice(str(data.get("address") or ""), int(data.get("gen") or 1), str(data.get("name") or ""),
                             str(data.get("model") or ""), str(data.get("id") or ""), bool(data.get("cloud")),
-                            str(data.get("mac") or ""), tuple(str(old) for old in was if old))
+                            str(data.get("mac") or ""), tuple(str(old) for old in was if old),
+                            str(data.get("account") or ""))

@@ -8,6 +8,7 @@ from smart_home.zigbee2mqtt.lib.boxes.send_to_device import SendToDevice
 from smart_home.zigbee2mqtt.lib.boxes.set_light import SetLight
 from smart_home.zigbee2mqtt.lib.boxes.switch_device import SwitchDevice
 from smart_home.zigbee2mqtt.lib.zigbee_bridge import ZigbeeBridge
+from smart_home.zigbee2mqtt.lib.zigbee_bridges import ZigbeeBridges
 from tests.fakes.fake_mqtt_broker import FakeMqttBroker
 
 
@@ -17,6 +18,8 @@ class TestZigbeeBoxes(unittest.IsolatedAsyncioTestCase):
         await self.broker.start()
         self.bridge = ZigbeeBridge(lambda device, data: None)
         await self.bridge.start("127.0.0.1", self.broker.port, "", "", "zigbee2mqtt", 0.1)
+        self.bridges = ZigbeeBridges(lambda server_id: None, lambda *change: None)
+        self.bridges.bridges, self.bridges.names = {"main": self.bridge}, {"main": "Home"}
         self.off = False
 
     async def asyncTearDown(self) -> None:
@@ -32,13 +35,13 @@ class TestZigbeeBoxes(unittest.IsolatedAsyncioTestCase):
         return self.broker.published
 
     async def test_switch(self) -> None:
-        await SwitchDevice(self.bridge, self._need_on).run("Lamp", "off")
+        await SwitchDevice(self.bridges, self._need_on).run("Lamp", "off")
         self.assertEqual([("zigbee2mqtt/Lamp/set", {"state": "OFF"})], await self._sent())
         with self.assertRaisesRegex(ValueError, "on, off or toggle"):
-            await SwitchDevice(self.bridge, self._need_on).run("Lamp", "blink")
+            await SwitchDevice(self.bridges, self._need_on).run("Lamp", "blink")
 
     async def test_set_light_sends_only_what_is_filled_in(self) -> None:
-        box = SetLight(self.bridge, self._need_on)
+        box = SetLight(self.bridges, self._need_on)
         await box.run("Lamp", brightness="50", color="#ff880080", kelvin="", seconds="1,5")
         await box.run("Lamp", kelvin="2500")
         self.assertEqual([("zigbee2mqtt/Lamp/set", {"state": "ON", "brightness": 127, "color": {"hex": "#FF8800"},
@@ -46,7 +49,7 @@ class TestZigbeeBoxes(unittest.IsolatedAsyncioTestCase):
                           ("zigbee2mqtt/Lamp/set", {"state": "ON", "color_temp": 400})], await self._sent())
 
     async def test_set_light_says_what_is_wrong(self) -> None:
-        box = SetLight(self.bridge, self._need_on)
+        box = SetLight(self.bridges, self._need_on)
         with self.assertRaisesRegex(ValueError, "Brightness must be between 0 and 100"):
             await box.run("Lamp", brightness="150")
         with self.assertRaisesRegex(ValueError, "colour"):
@@ -55,7 +58,7 @@ class TestZigbeeBoxes(unittest.IsolatedAsyncioTestCase):
             await box.run("", brightness="10")
 
     async def test_send_takes_text_or_an_object(self) -> None:
-        box = SendToDevice(self.bridge, self._need_on)
+        box = SendToDevice(self.bridges, self._need_on)
         await box.run("Lamp", '{"effect": "blink"}')
         await box.run("Lamp", {"state": "ON"})
         self.assertEqual([("zigbee2mqtt/Lamp/set", {"effect": "blink"}), ("zigbee2mqtt/Lamp/set", {"state": "ON"})],
@@ -66,7 +69,7 @@ class TestZigbeeBoxes(unittest.IsolatedAsyncioTestCase):
 
     async def test_get_state(self) -> None:
         self.broker.device_answers["Lamp"] = {"state": "ON", "brightness": 254, "linkquality": 80}
-        result = await GetDeviceState(self.bridge, self._need_on).run("Lamp")
+        result = await GetDeviceState(self.bridges, self._need_on).run("Lamp")
         self.assertEqual({"state": "ON", "on": True, "brightness": 100,
                           "data": {"state": "ON", "brightness": 254, "linkquality": 80}}, result)
 
@@ -74,5 +77,5 @@ class TestZigbeeBoxes(unittest.IsolatedAsyncioTestCase):
         self.off = True
         for box in (SwitchDevice, SetLight, GetDeviceState, SendToDevice):
             with self.assertRaises(NotConnectedError):
-                await box(self.bridge, self._need_on).run("Lamp")
+                await box(self.bridges, self._need_on).run("Lamp")
         self.assertEqual([], await self._sent())

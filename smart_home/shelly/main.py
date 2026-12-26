@@ -5,21 +5,20 @@ from typing import Any
 from streamer_toolbox.core.interfaces.plugin_context import PluginContext
 from streamer_toolbox.core.interfaces.toolbox_plugin import ToolboxPlugin
 
+from .lib.cloud_account_book import CloudAccountBook
 from .lib.device_book import DeviceBook
 from .lib.shelly_api import ShellyApi
 from .lib.shelly_changed import ShellyChanged
-from .lib.shelly_cloud import ShellyCloud
 from .lib.shelly_connection import ShellyConnection
 from .lib.shelly_finder import ShellyFinder
+from .lib.shelly_keys import ShellyKeys
 from .lib.shelly_pressed import ShellyPressed
 from .lib.shelly_watcher import ShellyWatcher
 
 
 class ShellyPlugin(ToolboxPlugin):
     def register(self, ctx: PluginContext) -> None:
-        password = ctx.secret("password", "Shelly password", "Only if your Shellys have a login")
-        cloud_key = ctx.secret("cloud_key", "Shelly Cloud key", "Shelly app: User settings → Authorization cloud key")
-        api = ShellyApi(password, ShellyCloud(cloud_key))
+        api = ShellyApi(ShellyKeys(ctx.secret))
         changed, pressed = ShellyChanged(), ShellyPressed()
         changed.choices = pressed.choices = api.device_names
 
@@ -38,5 +37,6 @@ class ShellyPlugin(ToolboxPlugin):
 
         ctx.add(changed)
         ctx.add(pressed)
-        ctx.add(ShellyConnection(api, password, cloud_key, DeviceBook(ctx.settings, ctx.save_settings),
+        ctx.add(ShellyConnection(api, DeviceBook(ctx.settings, ctx.save_settings),
+                                 CloudAccountBook(ctx.settings, ctx.save_settings),
                                  ShellyWatcher(api, shelly_changed), ShellyFinder(api), shelly_pressed))

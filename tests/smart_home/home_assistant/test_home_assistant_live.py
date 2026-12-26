@@ -77,8 +77,14 @@ class TestHomeAssistantLive(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"access_token": "short-token", "expires_in": 1800})
 
         logged_in = []
-        login = HomeAssistantLogin(self.token, lambda: logged_in.append(True), httpx.MockTransport(token_endpoint))
-        page = urlparse(login.begin(self.server.url, "http://127.0.0.1:8850"))
+        tokens = []
+
+        def token_for(server_id: str):
+            tokens.append(server_id)
+            return self.token
+
+        login = HomeAssistantLogin(token_for, lambda: logged_in.append(True), httpx.MockTransport(token_endpoint))
+        page = urlparse(login.begin("office", self.server.url, "http://127.0.0.1:8850"))
         query = parse_qs(page.query)
         self.assertEqual("/auth/authorize", page.path)
         self.assertEqual(["http://127.0.0.1:8850/"], query["client_id"])
@@ -87,6 +93,7 @@ class TestHomeAssistantLive(unittest.IsolatedAsyncioTestCase):
             await login.finish("code-1", "someone-elses-state")
         await login.finish("code-1", query["state"][0])
         self.assertEqual("long-lived-token", self.token.read())
+        self.assertEqual(["office"], tokens)  # the token of the server he logged in to
         self.assertEqual([{"grant_type": ["authorization_code"], "code": ["code-1"],
                            "client_id": ["http://127.0.0.1:8850/"]}], posted)
         self.assertTrue(self.server.made[0].startswith("Streamer toolbox "))

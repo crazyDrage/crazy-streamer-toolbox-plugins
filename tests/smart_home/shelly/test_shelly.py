@@ -12,11 +12,13 @@ from smart_home.shelly.lib.boxes.get_shelly_state import GetShellyState
 from smart_home.shelly.lib.boxes.send_shelly_command import SendShellyCommand
 from smart_home.shelly.lib.boxes.set_shelly_light import SetShellyLight
 from smart_home.shelly.lib.boxes.switch_shelly import SwitchShelly
+from smart_home.shelly.lib.cloud_account_book import CloudAccountBook
 from smart_home.shelly.lib.device_book import DeviceBook
 from smart_home.shelly.lib.shelly_api import ShellyApi
 from smart_home.shelly.lib.shelly_cloud import ShellyCloud
 from smart_home.shelly.lib.shelly_connection import ShellyConnection
 from smart_home.shelly.lib.shelly_finder import ShellyFinder
+from smart_home.shelly.lib.shelly_keys import ShellyKeys
 from smart_home.shelly.lib.shelly_watcher import ShellyWatcher
 from smart_home.shelly.lib.shelly_device import ShellyDevice
 from tests.fakes.fake_shellies import GEN1, MACS, PLUG, RGBW, FakeShellies
@@ -31,16 +33,15 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.folder = tempfile.TemporaryDirectory()
         folder = Path(self.folder.name)
-        self.password = SecretFile(folder / "shelly_password.txt", "Shelly password")
-        self.key = SecretFile(folder / "shelly_cloud_key.txt", "Shelly Cloud key")
+        self.keys = ShellyKeys(lambda name, label, hint: SecretFile(folder / f"shelly_{name}.txt", label))
+        self.password, self.key = self.keys.shared, self.keys.cloud("main")
         self.shellies, self.cloud = FakeShellies(), FakeShellyCloud()
         self.slept: list[float] = []
 
         async def sleep(seconds: float) -> None:
             self.slept.append(seconds)
 
-        self.api = ShellyApi(self.password, ShellyCloud(self.key, self.cloud.transport, lambda: 0.0, sleep),
-                             self.shellies.transport)
+        self.api = ShellyApi(self.keys, self.shellies.transport)
         self.saved: dict[str, Any] = {}
         self.book = DeviceBook(lambda: dict(self.saved), self.saved.update)
         self.changes: list[tuple[str, str, bool]] = []
@@ -49,9 +50,10 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
                                      self.changes.append((key, channel, part["on"])))
         FakeShellyLine.made = []
         self.connection = ShellyConnection(
-            self.api, self.password, self.key, self.book, self.watcher,
+            self.api, self.book, CloudAccountBook(lambda: dict(self.saved), self.saved.update), self.watcher,
             ShellyFinder(self.api, lambda: [IPv4Network("10.0.0.0/29")]),
-            lambda key, event: self.pushes.append((key, event["event"])), FakeShellyLine)
+            lambda key, event: self.pushes.append((key, event["event"])), FakeShellyLine,
+            make_cloud=lambda key: ShellyCloud(key, self.cloud.transport, lambda: 0.0, sleep))
         self.connection.configure({"devices": ALL, "username": "admin", "every": "0", "enabled": True,
                                    "cloud_server": SERVER})
         await self.connection.start()
@@ -232,6 +234,22 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
         self.assertIn("said no to the password", str(caught.exception))
         self.assertNotIn("wrong-pw", str(caught.exception))
 
+    async def test_a_shelly_with_its_own_password(self) -> None:
+        self.password.write("shared-pw")
+        self.shellies.password = "shared-pw"
+        self.shellies.passwords[GEN1] = "lamp-pw"
+        with self.assertRaisesRegex(ValueError, "said no to the password"):
+            await self._box(SwitchShelly).run(GEN1, "on")
+        await self.connection.set_password(BY_MAC[GEN1], "lamp-pw")
+        self.assertTrue(self.connection.has_own_password(BY_MAC[GEN1]))
+        self.assertFalse(self.connection.has_own_password(BY_MAC[PLUG]))
+        await self._box(SwitchShelly).run(GEN1, "on")
+        await self._box(SwitchShelly).run(PLUG, "on")  # still the shared one
+        self.assertEqual(2, len(self.shellies.calls))
+        self.assertIn("answers", dict(self.connection.status.facts)["Lamp"])
+        await self.connection.set_password(BY_MAC[GEN1], "")
+        self.assertFalse(self.connection.has_own_password(BY_MAC[GEN1]))
+
     async def test_switched_off_stops_every_box(self) -> None:
         self.connection.configure({"enabled": False})
         for kind in (SwitchShelly, SetShellyLight, GetShellyState):
@@ -272,10 +290,10 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
 
     async def test_cloud_lists_switches_and_reads(self) -> None:
         self.key.write(KEY)
-        found = await self.connection.cloud_devices()
+        found = await self.connection.cloud_devices("main")
         self.assertEqual([(f"cloud:{CLOUD_ID}", 1, "SHSW-PM")], [(d.key, d.gen, d.model) for d in found])
         await self.connection.add(found[0])
-        self.assertIn(("SHSW-PM", "SHSW-PM · cloud · Shelly Cloud"), self.connection.status.facts)
+        self.assertIn(("SHSW-PM", "SHSW-PM · Shelly Cloud · Shelly Cloud"), self.connection.status.facts)
         await self._box(SwitchShelly).run(f"cloud:{CLOUD_ID}", "toggle", back_after="3")
         self.assertEqual([("/v2/devices/api/set/switch", {"id": CLOUD_ID, "channel": 0, "on": False,
                                                           "toggle_after": 3.0})], self.cloud.calls)
@@ -289,7 +307,28 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
 
     async def test_cloud_without_key_or_with_a_wrong_one(self) -> None:
         with self.assertRaisesRegex(ValueError, "No Shelly Cloud key yet"):
-            await self.connection.cloud_devices()
+            await self.connection.cloud_devices("main")
         self.key.write("old-key")
         with self.assertRaisesRegex(ValueError, "said no to the key"):
-            await self.connection.cloud_devices()
+            await self.connection.cloud_devices("main")
+
+    async def test_several_cloud_accounts_each_with_its_key(self) -> None:
+        self.key.write(KEY)
+        self.cloud.more["shelly-2-us.shelly.cloud"] = ("office-key", "aa00bb11cc22")
+        office = self.connection.add_account("Office", "https://shelly-2-us.shelly.cloud/")
+        self.assertEqual(("office", "shelly-2-us.shelly.cloud"), (office.id, office.server))
+        self.keys.cloud("office").write("office-key")
+        found = await self.connection.cloud_devices("office")
+        self.assertEqual([("cloud:aa00bb11cc22", "office")], [(d.key, d.account) for d in found])
+        await self.connection.add(found[0])
+        await self.connection.add((await self.connection.cloud_devices("main"))[0])
+        self.assertIn(("SHSW-PM", "SHSW-PM · Office · Shelly Cloud"), self.connection.status.facts)
+        self.assertIn(("SHSW-PM", "SHSW-PM · Shelly Cloud · Shelly Cloud"), self.connection.status.facts)
+        await self._box(SwitchShelly).run("cloud:aa00bb11cc22", "on")
+        await self._box(SwitchShelly).run(f"cloud:{CLOUD_ID}", "off")
+        self.assertEqual([("aa00bb11cc22", True), (CLOUD_ID, False)],
+                         [(body["id"], body["on"]) for _, body in self.cloud.calls])
+        await self.connection.remove_account("office")
+        self.assertEqual("", self.keys.cloud("office").read_or_empty())
+        with self.assertRaisesRegex(ValueError, "isn't on the list any more"):
+            await self._box(SwitchShelly).run("cloud:aa00bb11cc22", "on")

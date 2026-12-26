@@ -5,18 +5,21 @@ from pathlib import Path
 from streamer_toolbox.core.connections.secret_file import SecretFile
 
 from smart_home.home_assistant.lib.entity_changed import EntityChanged
-from smart_home.home_assistant.lib.home_assistant_api import HomeAssistantApi
 from smart_home.home_assistant.lib.home_assistant_connection import HomeAssistantConnection
+from smart_home.home_assistant.lib.home_assistant_servers import HomeAssistantServers
+from smart_home.home_assistant.lib.server_book import ServerBook
+from smart_home.shelly.lib.cloud_account_book import CloudAccountBook
 from smart_home.shelly.lib.device_book import DeviceBook
 from smart_home.shelly.lib.shelly_api import ShellyApi
 from smart_home.shelly.lib.shelly_changed import ShellyChanged
-from smart_home.shelly.lib.shelly_cloud import ShellyCloud
 from smart_home.shelly.lib.shelly_connection import ShellyConnection
 from smart_home.shelly.lib.shelly_finder import ShellyFinder
+from smart_home.shelly.lib.shelly_keys import ShellyKeys
 from smart_home.shelly.lib.shelly_pressed import ShellyPressed
 from smart_home.shelly.lib.shelly_watcher import ShellyWatcher
 from smart_home.zigbee2mqtt.lib.device_changed import DeviceChanged
-from smart_home.zigbee2mqtt.lib.zigbee_bridge import ZigbeeBridge
+from smart_home.zigbee2mqtt.lib.mqtt_server_book import MqttServerBook
+from smart_home.zigbee2mqtt.lib.zigbee_bridges import ZigbeeBridges
 from smart_home.zigbee2mqtt.lib.zigbee_connection import ZigbeeConnection
 
 
@@ -31,14 +34,16 @@ class TestWipMarks(unittest.TestCase):
         self.folder.cleanup()
 
     def _shelly(self) -> ShellyConnection:
-        api = ShellyApi(self.secret, ShellyCloud(self.secret))
-        return ShellyConnection(api, self.secret, self.secret, DeviceBook(dict, lambda values: None),
+        api = ShellyApi(ShellyKeys(lambda *_: self.secret))
+        return ShellyConnection(api, DeviceBook(dict, lambda values: None), CloudAccountBook(dict, lambda values: None),
                                 ShellyWatcher(api, lambda *_: None), ShellyFinder(api))
 
     def test_every_box_and_trigger_says_wip(self) -> None:
         connections = [self._shelly(),
-                       HomeAssistantConnection(HomeAssistantApi(self.secret), self.secret),
-                       ZigbeeConnection(ZigbeeBridge(lambda device, data: None), self.secret)]
+                       HomeAssistantConnection(HomeAssistantServers(lambda _: self.secret),
+                                               ServerBook(dict, lambda values: None)),
+                       ZigbeeConnection(ZigbeeBridges(lambda _: self.secret, lambda *_: None),
+                                        MqttServerBook(dict, lambda values: None))]
         boxes = [box for connection in connections for box in connection.boxes()]
         self.assertEqual(12, len(boxes))
         for box in boxes:

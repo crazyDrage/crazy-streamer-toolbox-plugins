@@ -29,7 +29,7 @@ class SetShellyLight(ShellyBox):
         part = ShellyStatus.pick(await self.api.channels(shelly), channel, LIGHTS)
         kind, number = part.split(":")
         if shelly.cloud:
-            await self.api.cloud.light(shelly, int(number), **self._cloud(level, rgb, warmth))
+            await self.api.cloud_for(shelly).light(shelly, int(number), **self._cloud(level, rgb, warmth))
             return
         if shelly.gen == 1:
             await self.api.http(shelly, f"/light/{number}", self._gen1(level, rgb, warmth, transition))

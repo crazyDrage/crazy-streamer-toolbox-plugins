@@ -1,3 +1,4 @@
+import inspect
 import json
 import secrets
 import time
@@ -26,18 +27,20 @@ class HomeAssistantLogin:
     Assistant wants). He logs in there; Home Assistant sends the browser back with a code, the toolbox trades
     it for a short token (/auth/token) and with that makes itself a long-lived token over the live line
     (auth/long_lived_access_token). That one is kept like a pasted token; it shows under his profile →
-    Security, where he can take it away again."""
+    Security, where he can take it away again. With several Home Assistants each login is for one of them
+    (its id): its token file gets the token."""
 
-    def __init__(self, token: SecretFile, logged_in: Callable[[], object] = lambda: None,
+    def __init__(self, token_for: Callable[[str], SecretFile], logged_in: Callable[[], object] = lambda: None,
                  transport: httpx.AsyncBaseTransport | None = None,
                  clock: Callable[[], float] = time.monotonic) -> None:
-        self._token = token
+        self._token_for = token_for
         self._logged_in = logged_in
         self._transport = transport
         self._clock = clock
-        self._pending: dict[str, tuple[str, str, float]] = {}  # state → (Home Assistant's address, client_id, until)
+        self._pending: dict[str, tuple[str, str, str, float]] = {}  # state → (server id, address, client_id, until)
 
-    def begin(self, home_assistant: str, origin: str, prefix: str = "/api/plugins/home_assistant") -> str:
+    def begin(self, server_id: str, home_assistant: str, origin: str,
+              prefix: str = "/api/plugins/home_assistant") -> str:
         """The address of Home Assistant's login page for this toolbox (seen by the browser at `origin`)."""
         base = home_assistant.strip().rstrip("/")
         if not base:
@@ -46,17 +49,17 @@ class HomeAssistantLogin:
             base = "http://" + base
         client_id = origin.rstrip("/") + "/"
         state = secrets.token_urlsafe(16)
-        self._pending = {key: value for key, value in self._pending.items() if value[2] > self._clock()}
-        self._pending[state] = (base, client_id, self._clock() + KEEP)
+        self._pending = {key: value for key, value in self._pending.items() if value[3] > self._clock()}
+        self._pending[state] = (server_id, base, client_id, self._clock() + KEEP)
         query = urlencode({"client_id": client_id, "redirect_uri": origin.rstrip("/") + prefix + ROUTE,
                            "state": state})
         return f"{base}/auth/authorize?{query}"
 
     async def finish(self, code: str, state: str) -> None:
         pending = self._pending.pop(state, None)
-        if pending is None or pending[2] < self._clock():
+        if pending is None or pending[3] < self._clock():
             raise ValueError("This login wasn't started here or took too long: press Log in again")
-        base, client_id, _ = pending
+        server_id, base, client_id, _ = pending
         try:
             async with httpx.AsyncClient(transport=self._transport, trust_env=False, timeout=10) as client:
                 answer = await client.post(base + "/auth/token", data={
@@ -66,8 +69,10 @@ class HomeAssistantLogin:
         if answer.status_code != 200:
             raise ValueError(f"Home Assistant didn't take the login ({answer.status_code}): press Log in again")
         short = str(answer.json().get("access_token") or "")
-        self._token.write(await self._long_lived(base, short))
-        self._logged_in()
+        self._token_for(server_id).write(await self._long_lived(base, short))
+        done = self._logged_in()
+        if inspect.isawaitable(done):
+            await done  # connects again with the new token
 
     async def _long_lived(self, base: str, short: str) -> str:
         name = f"Streamer toolbox {time.strftime('%Y-%m-%d %H:%M')}"  # a token's name must be new
@@ -100,7 +105,7 @@ class HomeAssistantLogin:
                 return self._page("Logged in", "The toolbox has its own token now. Close this tab: the "
                                                "Home Assistant connection is connecting.")
             except ValueError as e:
-                return self._page("Not logged in", self._token.hide(str(e)))
+                return self._page("Not logged in", str(e))
 
         return router
 

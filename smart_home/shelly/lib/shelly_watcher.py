@@ -58,7 +58,11 @@ class ShellyWatcher:
             if key in self._api.live:
                 continue
             if device.cloud:
-                if not self._api.cloud.ready or self._clock() < self._cloud_at.get(key, 0.0):
+                try:
+                    ready = self._api.cloud_for(device).ready
+                except ValueError:
+                    continue  # its account was taken off the list
+                if not ready or self._clock() < self._cloud_at.get(key, 0.0):
                     continue
                 self._cloud_at[key] = self._clock() + CLOUD_EVERY
             try:

@@ -9,6 +9,7 @@ from streamer_toolbox.core.connections.not_connected_error import NotConnectedEr
 from streamer_toolbox.core.connections.secret_file import SecretFile
 
 from .shelly_device import ShellyDevice
+from .shelly_keys import MAIN
 
 GAP = 1.05  # seconds between two calls: Shelly Cloud takes one a second
 GENS = {"G1": 1, "G2": 2, "G3": 3, "G4": 4}
@@ -29,6 +30,7 @@ class ShellyCloud:
         self._lock = asyncio.Lock()
         self._last = -GAP
         self.server = ""
+        self.account = MAIN  # its CloudAccount's id: the Shellys it lists carry it
 
     @property
     def ready(self) -> bool:
@@ -60,7 +62,7 @@ class ShellyCloud:
             info = status.get("_dev_info") or {} if isinstance(status, dict) else {}
             model = str(info.get("code") or "")
             devices.append(ShellyDevice("", GENS.get(str(info.get("gen")), 1), model or device_id, model,
-                                        str(info.get("id") or device_id), cloud=True))
+                                        str(info.get("id") or device_id), cloud=True, account=self.account))
         return devices
 
     async def call(self, path: str, body: Any = None, form: bool = False) -> Any:

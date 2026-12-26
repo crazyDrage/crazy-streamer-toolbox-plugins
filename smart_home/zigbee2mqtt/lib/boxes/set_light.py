@@ -29,4 +29,5 @@ class SetLight(ZigbeeBox):
         transition = LightValues.number(seconds, "Seconds", 0, 3600)
         if transition is not None:
             data["transition"] = transition
-        await self.bridge.send(device, data)
+        bridge, name = self.bridges.pick(device)
+        await bridge.send(name, data)

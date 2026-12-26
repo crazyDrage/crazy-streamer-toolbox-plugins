@@ -17,4 +17,5 @@ class SwitchEntity(HomeAssistantBox):
         self.need_on()
         if state not in SERVICES:
             raise ValueError(f"State is on, off or toggle, not {state!r}")
-        await self.api.service("homeassistant", SERVICES[state], {"entity_id": self.entity_id(entity)})
+        api, entity_id = self.entity(entity)
+        await api.service("homeassistant", SERVICES[state], {"entity_id": entity_id})

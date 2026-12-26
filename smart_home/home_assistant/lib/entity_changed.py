@@ -10,7 +10,7 @@ class EntityChanged(Trigger):
     title = "Home Assistant entity changed (WIP)"
     description = ("WIP, not tried with a real Home Assistant yet. An entity changed its state (a light, a door, "
                    "a sensor)")
-    fields = ("entity", "name", "state", "old_state", "attributes")
+    fields = ("entity", "name", "state", "old_state", "attributes", "server")
     icon = "home"
     pick = "entity"
 

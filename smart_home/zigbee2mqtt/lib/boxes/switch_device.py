@@ -17,4 +17,5 @@ class SwitchDevice(ZigbeeBox):
         self.need_on()
         if state not in STATES:
             raise ValueError(f"State is on, off or toggle, not {state!r}")
-        await self.bridge.send(device, {"state": STATES[state]})
+        bridge, name = self.bridges.pick(device)
+        await bridge.send(name, {"state": STATES[state]})
