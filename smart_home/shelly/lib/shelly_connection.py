@@ -12,6 +12,7 @@ from streamer_toolbox.core.connections.not_connected_error import NotConnectedEr
 from streamer_toolbox.core.connections.secret_file import SecretFile
 from streamer_toolbox.core.connections.setting_field import SettingField
 from streamer_toolbox.core.interfaces.box import Box
+from streamer_toolbox.core.interfaces.message_inbox import MessageInbox
 
 from .boxes.get_shelly_state import GetShellyState
 from .boxes.send_shelly_command import SendShellyCommand
@@ -20,10 +21,12 @@ from .boxes.switch_shelly import SwitchShelly
 from .cloud_account import CloudAccount
 from .cloud_account_book import CloudAccountBook
 from .device_book import DeviceBook
+from .gen1_actions import ACTIONS
 from .shelly_api import ShellyApi
 from .shelly_cloud import ShellyCloud
 from .shelly_device import ShellyDevice
 from .shelly_finder import ShellyFinder
+from .shelly_inbox import ShellyInbox
 from .shelly_keys import MAIN
 from .shelly_socket import ShellySocket
 from .shelly_status import ShellyStatus
@@ -64,8 +67,13 @@ class ShellyConnection(ConnectionBase):
                  pressed: Callable[[str, dict[str, Any]], None] = lambda key, event: None,
                  make_socket: Callable[..., ShellySocket] = ShellySocket,
                  clock: Callable[[], float] = time.monotonic,
-                 make_cloud: Callable[[SecretFile], ShellyCloud] = ShellyCloud) -> None:
+                 make_cloud: Callable[[SecretFile], ShellyCloud] = ShellyCloud,
+                 inbox: ShellyInbox | None = None, network: Callable[[], str] | None = None) -> None:
         super().__init__({"devices": "", "username": "admin", "every": "2", "cloud_server": ""})
+        self._inbox = inbox  # the addresses a gen 1 Shelly calls on its actions (his 12-26)
+        if inbox is not None:
+            inbox.enabled = lambda: bool(self._settings["enabled"])
+        self._network = network  # ctx.network_address; None: the toolbox is too old for action addresses
         self.api = api
         self.book = book
         self.accounts = accounts
@@ -80,6 +88,21 @@ class ShellyConnection(ConnectionBase):
         self._clock = clock
         self._searched_at: float | None = None
         self._mover: asyncio.Task | None = None
+
+    def inbox(self) -> MessageInbox | None:
+        return self._inbox
+
+    def action_addresses(self, device: ShellyDevice) -> tuple[str, list[tuple[str, str]]]:
+        """What a gen 1 Shelly's edit window shows: why there are no addresses ("" = there are), and per action
+        its name on the Shelly and the address to paste there."""
+        if self._inbox is None or self._network is None:
+            return "This needs a newer toolbox (one that takes web address calls).", []
+        base = self._network()
+        if not base:
+            return ("The toolbox lets only this PC in, so a Shelly can't reach it: open it for other devices "
+                    "(Settings → Other devices), then restart the toolbox."), []
+        return "", [(label, self._inbox.address(base, device.key, action))
+                    for action, (label, _, _) in ACTIONS.items()]
 
     def fields(self) -> list[SettingField]:
         return []  # each Shelly has its own login and refresh (its edit button, his 12-26)

@@ -15,7 +15,8 @@ class EditShellyDialog:
     """A Shelly's own settings in a window (his 12-26: "the edit should open a popup to change the settings of
     the device - login - name - refresh"): its name (onto the Shelly itself too if he wants), its login (a gen 1
     one has a user name; the password is never shown, only that there is one) and how often it is looked at
-    when it has no live line. Save connects again with them."""
+    when it has no live line. Save connects again with them. A gen 1 Shelly also gets its action addresses to
+    copy into the Shelly (his 12-26: "I can set an url ... we need to add an text to copy and paste it")."""
 
     def __init__(self, connection: "ShellyConnection", device: ShellyDevice, done: Callable[[], None]) -> None:
         self._connection = connection
@@ -62,6 +63,8 @@ class EditShellyDialog:
                      "0: never.").classes("text-xs opacity-70")
             every = ui.number("Every ... seconds", value=device.every, min=0, max=3600, step=0.5) \
                 .props("dense outlined").classes("w-40")
+            if device.gen == 1 and not device.cloud:
+                self._actions()
             said = ui.label("").classes("text-sm text-negative break-words")
 
             async def save() -> None:
@@ -89,3 +92,27 @@ class EditShellyDialog:
                 ui.button("Cancel", on_click=dialog.close).props("flat no-caps")
                 button = ui.button("Save", icon="check", on_click=save).props("unelevated no-caps")
         dialog.open()
+
+    def _actions(self) -> None:
+        """Per action of a gen 1 Shelly its name there and the address to paste: the Shelly then calls the
+        toolbox at once on a push or switch (Shelly button pushed / Shelly changed start right away)."""
+        why, addresses = self._connection.action_addresses(self._device)
+        ui.label("Actions (instant)").classes("text-subtitle2 mt-1")
+        ui.label("Paste an address into the Shelly: its web page (its address in a browser) → Settings → Actions "
+                 "(or the Shelly app → Actions), at the action with the same name, ticked on. Then Shelly button "
+                 "pushed and Shelly changed start at once, not only at the next look. Only the ones you need.") \
+            .classes("text-xs opacity-70")
+        if why:
+            ui.label(why).classes("text-xs text-warning")
+            return
+        with ui.column().classes("w-full gap-1 max-h-72 overflow-y-auto"):
+            for label, address in addresses:
+                with ui.row().classes("items-center gap-1 w-full no-wrap"):
+                    ui.input(label, value=address).props("dense outlined readonly").classes("flex-1 min-w-0")
+                    ui.button(icon="content_copy", on_click=lambda _, a=address, n=label: self._copy(a, n)) \
+                        .props("flat round dense").tooltip("Copy")
+
+    @staticmethod
+    def _copy(address: str, label: str) -> None:
+        ui.clipboard.write(address)
+        ui.notify(f"Copied: {label}", type="positive")

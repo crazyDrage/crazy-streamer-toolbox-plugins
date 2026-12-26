@@ -58,7 +58,21 @@ cloud: Switch, Set light and Get state (not Send command). The key changes when 
   - a button (momentary): `single_push`, `double_push`, `triple_push`, `long_push` (gen 2+ also `btn_down`,
     `btn_up`);
   - a Plug's own button: `button` (input `switch:0`).
-  Over a live line at once; a gen 1 Shelly at its next refresh (so set its refresh short, e.g. 0.5 seconds).
+  Over a live line at once; a gen 1 Shelly at its next refresh (so set its refresh short, e.g. 0.5 seconds),
+  or at once with its actions (below).
+
+## A gen 1 Shelly at once: its actions
+
+A gen 1 Shelly can call a web address on each action (Button switched ON / OFF, Button long / short pressed,
+Output switched ON / OFF, External switch ON / OFF). The Shelly's edit window (✎ on the tab) lists one address per
+action with a copy button: paste it into the Shelly's web page → Settings → Actions (or the Shelly app → Actions)
+at the action with the same name and tick it on. Then Shelly button pushed (`switched_on`, `switched_off`,
+`long_push`, `single_push`; External switch: input `ext:0`) and Shelly changed (Output: `switch:0`) start at once.
+When the next look sees the same push, the flow still starts once.
+
+The address is `http://<this PC>:<port>/connections/shelly/in/<MAC>.<action>?key=<key>`: the toolbox must be
+open for other devices (Settings → Other devices), and it needs a toolbox that takes such calls (newer than
+v0.7.1). The key is the plugin's `action_key` (Plugins → Shelly); a new one stops the old addresses.
 
 Tried 12-26 with a Shelly 1 (gen 1), a Plus Plug S and a Power Strip Gen4: search, live lines, Switch with
 Switch back after, Get state, and Shelly changed; 12-27 (0.2.1) a Shelly found again at a new address. Not yet tried: a login, Shelly Cloud, button pushes, lights.
