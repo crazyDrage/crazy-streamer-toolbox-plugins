@@ -1,4 +1,6 @@
 import asyncio
+import logging
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -24,7 +26,11 @@ from .shelly_socket import ShellySocket
 from .shelly_status import ShellyStatus
 from .shelly_watcher import ShellyWatcher
 
+log = logging.getLogger(__name__)
+
 MOST_SECONDS = 3600.0
+SEARCH_GAP = 120.0    # seconds: a Shelly that went away makes a network search at most this often
+LOOK_MOVED = 300.0    # seconds between two looks whether every Shelly still answers at its address
 PUSHES = {"single_push", "double_push", "triple_push", "long_push", "btn_down", "btn_up", "long_single_push",
           "single_long_push"}
 LIVE = "live"
@@ -39,6 +45,9 @@ class ShellyConnection(ConnectionBase):
     pushes too. The others are looked at every few seconds (ShellyWatcher). The password and the cloud key are
     kept in their own files (the plugin's keys), never in toolbox.toml.
 
+    Each Shelly is known by its MAC: when the router gives one a new address, the network is searched for its
+    MAC and the list (and its live line) follows it to the new address.
+
     Tried against stand-ins in the tests, not yet against a real Shelly."""
 
     id = "shelly"
@@ -50,7 +59,8 @@ class ShellyConnection(ConnectionBase):
     def __init__(self, api: ShellyApi, password: SecretFile, cloud_key: SecretFile, book: DeviceBook,
                  watcher: ShellyWatcher, finder: ShellyFinder,
                  pressed: Callable[[str, dict[str, Any]], None] = lambda key, event: None,
-                 make_socket: Callable[..., ShellySocket] = ShellySocket) -> None:
+                 make_socket: Callable[..., ShellySocket] = ShellySocket,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         super().__init__({"devices": "", "username": "admin", "every": "2", "cloud_server": ""})
         self.api = api
         self.book = book
@@ -63,6 +73,9 @@ class ShellyConnection(ConnectionBase):
         self._sockets: dict[str, ShellySocket] = {}
         self._full: dict[str, dict[str, Any]] = {}
         self._reach: dict[str, str] = {}  # key → LIVE, "answers", "Shelly Cloud", or why not
+        self._clock = clock
+        self._searched_at: float | None = None
+        self._mover: asyncio.Task | None = None
 
     def fields(self) -> list[SettingField]:
         return [SettingField("username", "User name (gen 1)", hint="Only for old (gen 1) Shellys with a login; "
@@ -105,12 +118,20 @@ class ShellyConnection(ConnectionBase):
         device = self.book.rename(key, name)
         if on_device:
             await self.api.set_name(device, device.name)
-        self.api.devices[key] = device
+        self.api.devices[device.key] = device
         self._set_status(self._status_now())
 
     async def remove(self, key: str) -> None:
         self.book.remove(key)
         await self.reload()
+
+    async def found(self, devices: list[ShellyDevice]) -> list[ShellyDevice]:
+        """What a network search found: Shellys on the list that answer at another address now move there.
+        Returns the ones that moved."""
+        moved = self._moved_to(devices)
+        if moved:
+            await self.reload()
+        return moved
 
     async def cloud_devices(self) -> list[ShellyDevice]:
         self.api.cloud.server = str(self._settings.get("cloud_server") or "")
@@ -139,9 +160,10 @@ class ShellyConnection(ConnectionBase):
         if not status.ok:
             return
         for device in self.api.devices.values():
-            if not device.cloud and device.gen >= 2 and self._reach.get(device.key) == "answers":
+            if not device.cloud and device.gen >= 2 and self._answers(device.key):
                 self._open(device)
         self._watcher.start(self._every(self._settings))
+        self._mover = asyncio.create_task(self._look_moved())
 
     async def stop(self) -> None:
         await self._close()
@@ -163,25 +185,83 @@ class ShellyConnection(ConnectionBase):
             return ConnectionStatus(ConnectionState.ERROR, "No Shelly yet: search your network or add one by its "
                                                            "address below")
         local = [device for device in devices if not device.cloud]
-        answers = await asyncio.gather(*(self.api.find(device.address) for device in local), return_exceptions=True)
-        for device, answer in zip(local, answers, strict=True):
-            if isinstance(answer, ShellyDevice):
-                self.book.put(answer)
-                self._reach[device.key] = "answers"
-            elif isinstance(answer, (ValueError, NotConnectedError)):
-                self._reach[device.key] = str(answer)
-            else:
-                raise answer
+        away = await self._ask(local)
+        if away and self._may_search():
+            for device in self._moved_to(await self._search()):
+                self._reach[device.key] = f"answers (moved here from {device.was[-1]})"
         for device in devices:
             if device.cloud:
                 self._reach[device.key] = "Shelly Cloud" if self.api.cloud.ready else \
                     "Shelly Cloud isn't set up (server and key below)"
         return self._status_now()
 
+    async def _ask(self, local: list[ShellyDevice]) -> list[ShellyDevice]:
+        """Asks each Shelly at its address; returns those that have a MAC and don't answer there (or another
+        Shelly does)."""
+        answers = await asyncio.gather(*(self.api.find(device.address) for device in local), return_exceptions=True)
+        away = []
+        for device, answer in zip(local, answers, strict=True):
+            if isinstance(answer, ShellyDevice):
+                if device.mac and answer.mac and answer.mac != device.mac:
+                    self._reach[device.key] = f"another Shelly ({answer.mac_text}) answers at {device.address}"
+                    away.append(device)
+                else:  # its key is its MAC from now on, if it was its address before
+                    self._reach[self.book.put(answer).key] = "answers"
+            elif isinstance(answer, (ValueError, NotConnectedError)):
+                self._reach[device.key] = str(answer)
+                if device.mac:
+                    away.append(device)
+            else:
+                raise answer
+        return away
+
+    def _answers(self, key: str) -> bool:
+        return self._reach.get(key, "").startswith("answers")
+
+    def _may_search(self) -> bool:
+        """A Shelly that is just unplugged would make a search on every retry: one every SEARCH_GAP is enough."""
+        return self._searched_at is None or self._clock() - self._searched_at >= SEARCH_GAP
+
+    async def _search(self) -> list[ShellyDevice]:
+        self._searched_at = self._clock()
+        try:
+            return await self.finder.search()
+        except (ValueError, NotConnectedError) as e:
+            log.info("Shelly: searching for moved Shellys failed: %s", e)
+            return []
+
+    def _moved_to(self, found: list[ShellyDevice]) -> list[ShellyDevice]:
+        """Shellys on the list found (by their MAC) at another address: the list follows them."""
+        known = {device.mac: device for device in self.book.devices() if device.mac and not device.cloud}
+        moved = []
+        for device in found:
+            old = known.get(device.mac)
+            if old is not None and not device.cloud and device.address and device.address != old.address:
+                moved.append(self.book.put(device))
+                log.info("Shelly: %s moved from %s to %s", old.name, old.address, device.address)
+        return moved
+
+    async def _look_moved(self) -> None:
+        """Now and then: does every Shelly still answer at its address? One that went away is searched for by
+        its MAC; if it is found elsewhere, everything is connected again with its new address."""
+        while True:
+            await asyncio.sleep(LOOK_MOVED)
+            try:
+                local = [device for device in self.book.devices() if not device.cloud]
+                away = await self._ask(local)
+                if away and self._may_search() and self._moved_to(await self._search()):
+                    self._mover = None  # reload() starts a new look; this one ends here
+                    await self.reload()
+                    return
+                self._set_status(self._status_now())
+            except Exception:  # looking must not end on a bad answer
+                log.exception("Shelly: looking for moved Shellys failed")
+
     def _status_now(self) -> ConnectionStatus:
         devices = self.book.devices()
-        working = [d for d in devices if self._reach.get(d.key) in (LIVE, "answers", "Shelly Cloud")]
-        facts = tuple((d.name, f"{d.model or '?'} · {'cloud' if d.cloud else d.address} · "
+        working = [d for d in devices if self._answers(d.key) or self._reach.get(d.key) in (LIVE, "Shelly Cloud")]
+        facts = tuple((d.name, f"{d.model or '?'} · {'cloud' if d.cloud else d.address}"
+                               f"{f' · {d.mac_text}' if d.mac and not d.cloud else ''} · "
                                f"{self._reach.get(d.key) or 'not asked yet'}") for d in devices)
         missing = [f"{d.name}: {self._reach[d.key]}" for d in devices if d not in working and d.key in self._reach]
         if not working:
@@ -228,6 +308,9 @@ class ShellyConnection(ConnectionBase):
 
     async def _close(self) -> None:
         self._watcher.stop()
+        mover, self._mover = self._mover, None
+        if mover is not None and mover is not asyncio.current_task():
+            mover.cancel()
         sockets, self._sockets = self._sockets, {}
         await asyncio.gather(*(socket.stop() for socket in sockets.values()))
         self.api.live.clear()

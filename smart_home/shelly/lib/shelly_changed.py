@@ -9,6 +9,6 @@ class ShellyChanged(Trigger):
     event = "changed"
     title = "Shelly changed (WIP)"
     description = "WIP, not tried with a real Shelly yet. A Shelly was switched on or off, or an input changed"
-    fields = ("device", "name", "channel", "on", "data")
+    fields = ("device", "name", "channel", "on", "data", "address", "mac")
     icon = "power"
     pick = "device"

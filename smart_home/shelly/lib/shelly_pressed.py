@@ -10,6 +10,6 @@ class ShellyPressed(Trigger):
     title = "Shelly button pushed (WIP)"
     description = ("WIP, not tried with a real Shelly yet. A button on a Shelly was pushed (gen 2 and newer, in "
                    "your network)")
-    fields = ("device", "name", "input", "event", "data")
+    fields = ("device", "name", "input", "event", "data", "address", "mac")
     icon = "radio_button_checked"
     pick = "device"

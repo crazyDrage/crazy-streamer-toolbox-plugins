@@ -93,3 +93,14 @@ about = "Shelly plugs, relays, dimmers and lights (gen 1 and newer): search your
 author = "crazyDrage & Hex"
 page = "https://github.com/crazyDrage/crazy-streamer-toolbox-plugins/tree/main/smart_home/shelly"
 types = ["smart_home"]
+
+[[plugin]]
+id = "shelly"
+name = "Shelly"
+version = "0.2.1"
+download = "https://github.com/crazyDrage/crazy-streamer-toolbox-plugins/releases/download/shelly-v0.2.1/shelly.zip"
+about = "Shelly plugs, relays, dimmers and lights (gen 1 and newer): search your network, name them, live changes and button pushes, Shelly Cloud; switch them, set lights, read power and energy"
+changes = "Each Shelly shows its MAC and is found again by it when the router gives it a new address; flows with the old address keep working"
+author = "crazyDrage & Hex"
+page = "https://github.com/crazyDrage/crazy-streamer-toolbox-plugins/tree/main/smart_home/shelly"
+types = ["smart_home"]

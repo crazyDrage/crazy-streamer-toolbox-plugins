@@ -18,11 +18,13 @@ from smart_home.shelly.lib.shelly_cloud import ShellyCloud
 from smart_home.shelly.lib.shelly_connection import ShellyConnection
 from smart_home.shelly.lib.shelly_finder import ShellyFinder
 from smart_home.shelly.lib.shelly_watcher import ShellyWatcher
-from tests.fakes.fake_shellies import GEN1, PLUG, RGBW, FakeShellies
+from smart_home.shelly.lib.shelly_device import ShellyDevice
+from tests.fakes.fake_shellies import GEN1, MACS, PLUG, RGBW, FakeShellies
 from tests.fakes.fake_shelly_cloud import CLOUD_ID, KEY, SERVER, FakeShellyCloud
 from tests.fakes.fake_shelly_line import FakeShellyLine
 
 ALL = f"{GEN1}, {PLUG}; {RGBW}"
+BY_MAC = {address: mac.lower() for address, mac in MACS.items()}  # each Shelly's key: its MAC
 
 
 class TestShelly(unittest.IsolatedAsyncioTestCase):
@@ -66,10 +68,11 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_old_address_field_becomes_the_list_with_the_shellys_names(self) -> None:
         self.assertTrue(self.connection.status.ok)
-        self.assertEqual({GEN1: f"Lamp ({GEN1})", PLUG: f"Desk plug ({PLUG})", RGBW: f"SNDC-0D4P10WW 7B00 ({RGBW})"},
+        self.assertEqual({BY_MAC[GEN1]: f"Lamp ({GEN1})", BY_MAC[PLUG]: f"Desk plug ({PLUG})",
+                          BY_MAC[RGBW]: f"SNDC-0D4P10WW 7B01 ({RGBW})"},
                          await self._box(SwitchShelly).options["device"]())
         self.assertEqual("shellyplusplugs-aa", self.book.get(PLUG).id)
-        self.assertIn(("Lamp", f"SHSW-PM · {GEN1} · answers"), self.connection.status.facts)
+        self.assertIn(("Lamp", f"SHSW-PM · {GEN1} · A4:CF:12:F4:5B:01 · answers"), self.connection.status.facts)
 
     async def test_a_name_of_his_own_stays_and_can_go_onto_the_shelly(self) -> None:
         await self.connection.rename(PLUG, "Fan")
@@ -83,11 +86,47 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "can't be empty"):
             await self.connection.rename(PLUG, " ")
 
+    async def test_each_shelly_is_known_by_its_mac(self) -> None:
+        plug = self.book.get(PLUG)
+        self.assertEqual(("c82e180a7b00", "C8:2E:18:0A:7B:00"), (plug.key, plug.mac_text))
+        self.assertEqual(plug, self.api.device(PLUG))  # flows that name its address still find it
+        self.assertEqual(plug, self.api.device("C8:2E:18:0A:7B:00"))
+        self.assertEqual("48f6eedc8ce0", ShellyDevice.clean_mac("shellypstripg4-48f6eedc8ce0"))
+        self.assertEqual("", ShellyDevice.clean_mac("shellyplusplugs-aa"))
+
+    async def test_a_shelly_with_a_new_address_is_found_again_by_its_mac(self) -> None:
+        await self.connection.rename(PLUG, "Fan")
+        self.shellies.down.add(PLUG)
+        self.shellies.moved["10.0.0.5"] = PLUG  # the router gave it another address
+        await self.connection.start()
+        fan = self.book.get(BY_MAC[PLUG])
+        self.assertEqual(("Fan", "10.0.0.5", (PLUG,)), (fan.name, fan.address, fan.was))
+        self.assertTrue(self.connection.status.ok)
+        self.assertIn("moved here from 10.0.0.2", dict(self.connection.status.facts)["Fan"])
+        self.assertIn("10.0.0.5", {line.address for line in FakeShellyLine.made})  # its live line follows it
+        await self._box(SwitchShelly).run(PLUG, "on")  # a flow with its old address still works
+        self.assertEqual((PLUG, "Switch.Set"), self.shellies.calls[-1][:2])
+        self.assertEqual(3, len(self.book.devices()))
+
+    async def test_another_shelly_at_its_address_is_not_taken_for_it(self) -> None:
+        self.shellies.moved[PLUG] = RGBW  # the RGBW answers at the plug's old address
+        status = await self.connection.test({})
+        self.assertIn(f"another Shelly (C8:2E:18:0A:7B:01) answers at {PLUG}", status.detail)
+        self.assertEqual("Desk plug", self.book.get(BY_MAC[PLUG]).name)
+
+    async def test_a_search_moves_shellys_on_the_list(self) -> None:
+        self.shellies.down.add(GEN1)
+        self.shellies.moved["10.0.0.6"] = GEN1
+        found = await self.connection.finder.search()
+        moved = await self.connection.found(found)
+        self.assertEqual([("Lamp", "10.0.0.6")], [(device.name, device.address) for device in moved])
+        self.assertEqual("10.0.0.6", self.api.devices[BY_MAC[GEN1]].address)
+
     async def test_add_and_remove(self) -> None:
         await self.connection.remove(RGBW)
-        self.assertEqual([GEN1, PLUG], [device.key for device in self.book.devices()])
+        self.assertEqual([BY_MAC[GEN1], BY_MAC[PLUG]], [device.key for device in self.book.devices()])
         await self.connection.add_address(f"http://{RGBW}/")
-        self.assertIn(RGBW, self.api.devices)
+        self.assertIn(BY_MAC[RGBW], self.api.devices)
         with self.assertRaisesRegex(NotConnectedError, "No Shelly answers at 10.0.0.9"):
             await self.connection.add_address("10.0.0.9")
 
@@ -207,15 +246,15 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({PLUG, RGBW}, set(lines))
         self.assertTrue(lines[PLUG].started)
         lines[PLUG].come({"switch:0": {"id": 0, "output": False}, "input:0": {"id": 0, "state": None}})
-        self.assertIn(("Desk plug", f"SNPL-00112EU · {PLUG} · live"), self.connection.status.facts)
+        self.assertIn(("Desk plug", f"SNPL-00112EU · {PLUG} · C8:2E:18:0A:7B:00 · live"), self.connection.status.facts)
         lines[PLUG].status({"switch:0": {"output": True, "source": "button"}})
         lines[PLUG].event({"component": "input:0", "id": 0, "event": "double_push"})
         lines[PLUG].event({"component": "sys", "event": "config_changed"})
-        self.assertEqual([(PLUG, "switch:0", True)], self.changes)
-        self.assertEqual([(PLUG, "double_push")], self.pushes)
+        self.assertEqual([(BY_MAC[PLUG], "switch:0", True)], self.changes)
+        self.assertEqual([(BY_MAC[PLUG], "double_push")], self.pushes)
         self.assertTrue((await self._box(GetShellyState).run(PLUG))["on"])  # from the line, not asked
         lines[PLUG].lose("cable")
-        self.assertNotIn(PLUG, self.api.live)
+        self.assertNotIn(BY_MAC[PLUG], self.api.live)
         self.assertIn("live line lost: cable", dict(self.connection.status.facts)["Desk plug"])
         await self.connection.stop()
         self.assertTrue(all(line.stopped for line in lines.values()))
@@ -227,7 +266,7 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
         await self.watcher.look()
         self.shellies.down.add(GEN1)
         await self.watcher.look()
-        self.assertEqual([(PLUG, "switch:0", True)], self.changes)
+        self.assertEqual([(BY_MAC[PLUG], "switch:0", True)], self.changes)
 
     # --- Shelly Cloud ---
 

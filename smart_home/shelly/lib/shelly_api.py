@@ -49,18 +49,24 @@ class ShellyApi:
             except (ValueError, NotConnectedError):
                 name = ""  # only the name is missing: it still works
         # without a name of its own: the model and the end of its MAC, so two of a kind can be told apart
-        mac = str(info.get("mac") or device_id).upper()
-        return ShellyDevice(address, gen, name or f"{model or 'Shelly'} {mac[-4:]}".strip(), model, device_id)
+        mac = ShellyDevice.clean_mac(info.get("mac")) or ShellyDevice.clean_mac(device_id)
+        return ShellyDevice(address, gen, name or f"{model or 'Shelly'} {mac[-4:].upper()}".strip(), model, device_id,
+                            mac=mac)
 
     def device(self, wanted: object) -> ShellyDevice:
-        """A Shelly by its key (address, cloud:<id>) or its name."""
+        """A Shelly by its key (MAC, cloud:<id>), its name, its MAC as AA:BB:.., or an address it has or had
+        (flows from before the MAC, or from before the router gave it a new one)."""
         value = str(wanted or "").strip()
         if not value:
             raise ValueError("Pick a Shelly")
         if value in self.devices:
             return self.devices[value]
+        mac = ShellyDevice.clean_mac(value) if ":" in value or len(value) == 12 else ""
         for device in self.devices.values():
-            if device.name.lower() == value.lower() or device.title == value:
+            if device.name.lower() == value.lower() or device.title == value or (mac and device.mac == mac):
+                return device
+        for device in self.devices.values():
+            if not device.cloud and device.is_at(value):
                 return device
         known = ", ".join(device.name for device in self.devices.values()) or "none yet"
         raise ValueError(f"No Shelly {value!r} under Connections → Shelly (found: {known})")

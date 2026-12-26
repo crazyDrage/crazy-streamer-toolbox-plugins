@@ -5,30 +5,34 @@ import httpx
 GEN1 = "10.0.0.1"   # a Shelly 1PM (gen 1), basic login when `password` is set
 PLUG = "10.0.0.2"   # a Plus Plug S (gen 2) with a switch and an input
 RGBW = "10.0.0.3"   # a Plus RGBW PM (gen 2)
+MACS = {GEN1: "A4CF12F45B01", PLUG: "C82E180A7B00", RGBW: "C82E180A7B01"}
 
 
 class FakeShellies:
     """Stand-ins for three Shellys at three addresses, as an httpx transport. Keeps every call that changes
     something (`calls`: (address, method or path, params)). `down` holds addresses that don't answer;
-    `password` makes every one want a login (basic on gen 1, a digest challenge on gen 2)."""
+    `password` makes every one want a login (basic on gen 1, a digest challenge on gen 2). `moved` maps a new
+    address to the one a Shelly had (the router gave it another)."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict]] = []
         self.down: set[str] = set()
         self.password = ""
         self.plug_on = False
+        self.moved: dict[str, str] = {}
         self.transport = httpx.MockTransport(self._answer)
 
     def _answer(self, request: httpx.Request) -> httpx.Response:
-        host = request.url.host
-        if host in self.down or host not in (GEN1, PLUG, RGBW):
+        asked = request.url.host
+        host = self.moved.get(asked, asked)
+        if asked in self.down or host not in (GEN1, PLUG, RGBW):
             raise httpx.ConnectError("refused")
         path = request.url.path
         if path == "/shelly":
-            return httpx.Response(200, json={"type": "SHSW-PM", "mac": "AA"} if host == GEN1 else
+            return httpx.Response(200, json={"type": "SHSW-PM", "mac": MACS[GEN1]} if host == GEN1 else
                                   {"gen": 2, "name": "Desk plug" if host == PLUG else None,
                                    "id": "shellyplusplugs-aa" if host == PLUG else "shellyrgbw-bb",
-                                   "mac": "C82E180A7B00",
+                                   "mac": MACS[host],
                                    "model": "SNPL-00112EU" if host == PLUG else "SNDC-0D4P10WW"})
         if self.password and not self._logged_in(host, request):
             return httpx.Response(401, headers={} if host == GEN1 else {

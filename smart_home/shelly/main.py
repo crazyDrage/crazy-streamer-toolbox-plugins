@@ -23,16 +23,17 @@ class ShellyPlugin(ToolboxPlugin):
         changed, pressed = ShellyChanged(), ShellyPressed()
         changed.choices = pressed.choices = api.device_names
 
-        def name_of(key: str) -> str:
+        def about(key: str) -> dict[str, str]:
             device = api.devices.get(key)
-            return device.name if device else key
+            if device is None:
+                return {"device": key, "name": key, "address": "", "mac": ""}
+            return {"device": key, "name": device.name, "address": device.address, "mac": device.mac_text}
 
         def shelly_changed(key: str, channel: str, part: dict[str, Any]) -> None:
-            changed.fire({"device": key, "name": name_of(key), "channel": channel, "on": part["on"],
-                          "data": part["raw"]})
+            changed.fire({**about(key), "channel": channel, "on": part["on"], "data": part["raw"]})
 
         def shelly_pressed(key: str, event: dict[str, Any]) -> None:
-            pressed.fire({"device": key, "name": name_of(key), "input": str(event.get("component", "")),
+            pressed.fire({**about(key), "input": str(event.get("component", "")),
                           "event": str(event.get("event", "")), "data": event})
 
         ctx.add(changed)

@@ -9,7 +9,10 @@ Connections → Shelly:
 
 1. **Search my network** lists every Shelly it finds (a few seconds); **Add** or **Add all**. Or type one's
    address under **Add by its address** (the Shelly app shows it: the device → settings → Device information).
-   Give each a fixed address in your router, else it can change.
+   Each Shelly shows its **MAC** under its name. If your router gives one a new address, the toolbox finds it
+   again by its MAC (when connecting, and every 5 minutes) and changes its address on the list; its name stays,
+   and flows that still name the old address keep working. A fixed address in your router still saves that
+   search.
 2. Each Shelly gets a **name** in the list: type a new one (it is the name in boxes and triggers). The pen
    button gives the Shelly itself that name too (what its app shows).
 3. Only if your Shellys have a login: type the password (the same for all). Newer Shellys always use the user
@@ -43,10 +46,11 @@ cloud: Switch, Set light and Get state (not Send command). The key changes when 
 ## Triggers
 
 - **Shelly changed**: a Shelly was switched on or off (in its app, by hand, by a timer) or an input changed.
-  Data: `device`, `name`, `channel` (`switch:0`), `on`, `data`. At once over a live line; else at the next look.
+  Data: `device` (its MAC), `name`, `channel` (`switch:0`), `on`, `data`, `address`, `mac` (`AA:BB:..`). At once over a live line; else at the next look.
 - **Shelly button pushed**: a button on a gen 2+ Shelly: `single_push`, `double_push`, `triple_push`,
-  `long_push`, `btn_down`, `btn_up`. Data: `device`, `name`, `input` (`input:0`), `event`, `data`.
+  `long_push`, `btn_down`, `btn_up`. Data: `device`, `name`, `input` (`input:0`), `event`, `data`, `address`,
+  `mac`.
 
 Tried 12-26 with a Shelly 1 (gen 1), a Plus Plug S and a Power Strip Gen4: search, live lines, Switch with
-Switch back after, Get state, and Shelly changed. Not yet tried: a login, Shelly Cloud, button pushes, lights.
+Switch back after, Get state, and Shelly changed; 12-27 (0.2.1) a Shelly found again at a new address. Not yet tried: a login, Shelly Cloud, button pushes, lights.
 Every box and trigger says **WIP** in its title until it is.

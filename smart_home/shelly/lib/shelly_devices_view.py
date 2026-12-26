@@ -20,6 +20,7 @@ class ShellyDevicesView:
         self._connection = connection
         self._found: list[ShellyDevice] = []
         self._found_where = ""
+        self._moved: list[ShellyDevice] = []
 
     def build(self) -> None:
         ui.label("Your Shellys").classes("text-subtitle2 mt-2")
@@ -44,15 +45,20 @@ class ShellyDevicesView:
                      "device → settings → Device information).").classes("text-xs opacity-60")
             return
         for device in devices:
-            with ui.row().classes("items-center no-wrap gap-2 w-full"):
+            with ui.row().classes("items-center gap-x-2 gap-y-1 w-full").style("flex-wrap: wrap"):
                 ui.icon("cloud" if device.cloud else "wifi").classes("opacity-60")
                 name = ui.input("Name", value=device.name).props("dense outlined").classes("w-48")
                 name.on("keydown.enter", lambda _, d=device, n=name: self._rename(d, n.value))
                 name.on("blur", lambda _, d=device, n=name: self._rename(d, n.value))
                 where = "Shelly Cloud" if device.cloud else device.address
                 reach = self._connection.reach(device.key) or "not asked yet"
-                ui.label(f"{device.model or '?'} · gen {device.gen} · {where} · {reach}") \
-                    .classes("text-xs opacity-70 flex-1")
+                with ui.column().classes("gap-0 flex-1").style("min-width: 14rem"):
+                    ui.label(f"{device.model or '?'} · gen {device.gen} · {where} · {reach}") \
+                        .classes("text-xs opacity-70")
+                    if device.mac and not device.cloud:
+                        ui.label(f"MAC {device.mac_text}").classes("text-xs opacity-50 font-mono") \
+                            .tooltip("Stays when your router gives it a new address: the toolbox then finds it "
+                                     "again by this")
                 if not device.cloud:
                     ui.button(icon="drive_file_rename_outline",
                               on_click=lambda e, d=device, n=name:
@@ -67,13 +73,17 @@ class ShellyDevicesView:
             return
         known = {device.key for device in self._connection.book.devices()}
         new = [device for device in self._found if device.key not in known]
+        for device in self._moved:
+            ui.label(f"{device.name} moved to {device.address} (was {device.was[-1]}): changed on your list") \
+                .classes("text-xs text-positive")
         ui.label(f"{self._found_where}: {len(self._found)} found, {len(new)} not on your list yet") \
             .classes("text-xs opacity-70")
         for device in new:
             with ui.row().classes("items-center no-wrap gap-2 w-full"):
                 what = device.name if device.name.startswith(device.model) else f"{device.name} · {device.model}"
-                ui.label(f"{what} · gen {device.gen} · "
-                         f"{'Shelly Cloud' if device.cloud else device.address}").classes("text-sm flex-1")
+                where = "Shelly Cloud" if device.cloud else \
+                    f"{device.address}{f' · MAC {device.mac_text}' if device.mac else ''}"
+                ui.label(f"{what} · gen {device.gen} · {where}").classes("text-sm flex-1")
                 ui.button("Add", icon="add", on_click=lambda e, d=device: self._busy(e.sender, self._add_found(d))) \
                     .props("no-caps dense flat")
         if len(new) > 1:
@@ -89,11 +99,13 @@ class ShellyDevicesView:
     async def _search(self) -> None:
         ui.notify("Searching your network (a few seconds) ...")
         self._found = await self._connection.finder.search()
+        self._moved = await self._connection.found(self._found)
         self._found_where = "Your network"
-        self._results.refresh()
+        self._refresh()
 
     async def _from_cloud(self) -> None:
         self._found = await self._connection.cloud_devices()
+        self._moved = []
         self._found_where = "Shelly Cloud"
         self._results.refresh()
 
