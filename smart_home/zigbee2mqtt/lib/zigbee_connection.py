@@ -14,6 +14,7 @@ from .boxes.get_device_state import GetDeviceState
 from .boxes.send_to_device import SendToDevice
 from .boxes.set_light import SetLight
 from .boxes.switch_device import SwitchDevice
+from .mqtt_finder import MqttFinder
 from .zigbee_bridge import ZigbeeBridge
 
 
@@ -29,10 +30,15 @@ class ZigbeeConnection(ConnectionBase):
     kind = "smart_home"
     retry_when_down = True
 
-    def __init__(self, bridge: ZigbeeBridge, password: SecretFile) -> None:
+    def __init__(self, bridge: ZigbeeBridge, password: SecretFile, finder: MqttFinder | None = None) -> None:
         super().__init__({"host": "localhost", "port": "1883", "username": "", "base_topic": "zigbee2mqtt"})
         self._bridge = bridge
         self._password = password
+        self.finder = finder or MqttFinder()
+
+    @property
+    def bridge(self) -> ZigbeeBridge:
+        return self._bridge
 
     def fields(self) -> list[SettingField]:
         return [SettingField("host", "MQTT server", hint="The PC it runs on: localhost, an IP or a name"),
@@ -43,9 +49,11 @@ class ZigbeeConnection(ConnectionBase):
 
     def add_gui_settings(self) -> None:
         from streamer_toolbox.gui.components.secret_input import SecretInput
+        from .zigbee_devices_view import ZigbeeDevicesView
         SecretInput(self._password, "MQTT password")
         ui.label("Only if the MQTT server has a login. Saved in its own file, never shown again.") \
             .classes("text-xs opacity-60")
+        ZigbeeDevicesView(self).build()
 
     def lost(self) -> None:
         """The MQTT server went away: the toolbox tries again by itself (retry_when_down)."""

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import secrets
 from collections.abc import Callable
 from typing import Any
 
@@ -12,7 +13,7 @@ from .rpc_digest import RpcDigest
 
 log = logging.getLogger(__name__)
 
-SOURCE = "streamer_toolbox"  # the `src` of our frames; the Shelly only sends news after one frame with it
+SOURCE = "streamer_toolbox"  # the start of our frames' `src`; the Shelly only sends news after one frame with it
 FIRST_RETRY = 5.0
 LAST_RETRY = 60.0
 
@@ -37,6 +38,9 @@ class ShellySocket:
         self._first_retry = first_retry
         self._task: asyncio.Task | None = None
         self.live = False
+        # a name of its own: a Shelly sends its news to one line per name, so a second toolbox (or an old line
+        # still hanging on) with the same name would take them away (found 12-26 with his Power Strip)
+        self.source = f"{SOURCE}_{secrets.token_hex(4)}"
 
     def start(self) -> None:
         if self._task is None:
@@ -69,7 +73,7 @@ class ShellySocket:
 
     async def _talk(self) -> None:
         async with connect(f"ws://{self.address}/rpc", open_timeout=5, proxy=None) as socket:
-            await socket.send(json.dumps({"id": 1, "src": SOURCE, "method": "Shelly.GetStatus"}))
+            await socket.send(json.dumps({"id": 1, "src": self.source, "method": "Shelly.GetStatus"}))
             async for text in socket:
                 frame = json.loads(text)
                 if frame.get("id") == 1 and frame.get("error"):
@@ -93,7 +97,7 @@ class ShellySocket:
         password = self._password.read_or_empty()
         if not password:
             raise PermissionError("the Shelly wants a password: type it under Connections → Shelly")
-        return {"id": 2, "src": SOURCE, "method": "Shelly.GetStatus",
+        return {"id": 2, "src": self.source, "method": "Shelly.GetStatus",
                 "auth": RpcDigest.auth(password, RpcDigest.challenge(error))}
 
     def _set_live(self, live: bool, why: str) -> None:

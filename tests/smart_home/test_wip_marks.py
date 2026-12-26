@@ -4,6 +4,7 @@ from pathlib import Path
 
 from streamer_toolbox.core.connections.secret_file import SecretFile
 
+from smart_home.home_assistant.lib.entity_changed import EntityChanged
 from smart_home.home_assistant.lib.home_assistant_api import HomeAssistantApi
 from smart_home.home_assistant.lib.home_assistant_connection import HomeAssistantConnection
 from smart_home.shelly.lib.device_book import DeviceBook
@@ -43,7 +44,7 @@ class TestWipMarks(unittest.TestCase):
         for box in boxes:
             self.assertTrue(box.label.endswith(" (WIP)"), box.label)
             self.assertTrue(box.help.startswith("WIP, not tried with a real "), box.help)
-        for trigger in (ShellyChanged, ShellyPressed, DeviceChanged):
+        for trigger in (ShellyChanged, ShellyPressed, DeviceChanged, EntityChanged):
             self.assertTrue(trigger.title.endswith(" (WIP)"), trigger.title)
             self.assertTrue(trigger.description.startswith("WIP"), trigger.description)
 

@@ -70,3 +70,31 @@ class TestZigbeeBridge(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.05)
         self.assertEqual([True], lost)
         self.assertFalse(self.bridge.connected)
+
+    async def test_keeps_what_each_device_is(self) -> None:
+        devices = [*DEVICES[:1], {"friendly_name": "Desk lamp", "type": "Router", "ieee_address": "0x01",
+                                  "supported": True, "definition": {"model": "LED1545G12", "vendor": "IKEA",
+                                                                    "description": "TRADFRI bulb"}}]
+        self.broker.retained["zigbee2mqtt/bridge/devices"] = json.dumps(devices).encode()
+        await self._start()
+        self.assertEqual({"model": "LED1545G12", "vendor": "IKEA", "description": "TRADFRI bulb",
+                          "ieee_address": "0x01", "supported": True}, self.bridge.details["Desk lamp"])
+
+    async def test_rename_and_pairing_are_requests_to_zigbee2mqtt(self) -> None:
+        await self._start(0.1)
+        await self.bridge.rename("Desk lamp", " Ceiling ")
+        await self.bridge.permit_join(254)
+        sent = [(topic, {k: v for k, v in data.items() if k != "transaction"})
+                for topic, data in self.broker.published]
+        self.assertEqual([("zigbee2mqtt/bridge/request/device/rename", {"from": "Desk lamp", "to": "Ceiling"}),
+                          ("zigbee2mqtt/bridge/request/permit_join", {"time": 254})], sent)
+        with self.assertRaisesRegex(ValueError, "Zigbee2MQTT said no: friendly_name 'taken' is already in use"):
+            await self.bridge.rename("Desk lamp", "taken")
+        with self.assertRaisesRegex(ValueError, "can't be empty"):
+            await self.bridge.rename("Desk lamp", " ")
+
+    async def test_a_request_without_an_answer_says_so(self) -> None:
+        self.broker.bridge_answers = False
+        await self._start(0.1)
+        with self.assertRaisesRegex(ValueError, "didn't answer permit_join"):
+            await self.bridge.request("permit_join", {"time": 0}, timeout=0.2)

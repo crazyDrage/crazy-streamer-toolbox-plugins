@@ -9,13 +9,15 @@ from smart_home.zigbee2mqtt.lib.mqtt_packet import (CONNACK, CONNECT, DISCONNECT
 class FakeMqttBroker:
     """A stand-in MQTT server on 127.0.0.1: answers connect / subscribe / ping, keeps what clients publish
     (`published`), sends its retained messages to a new subscriber, and can play a device (`device_answers`:
-    a /get for that device is answered with its state)."""
+    a /get for that device is answered with its state) and Zigbee2MQTT's answers to bridge requests
+    (`bridge_answers`; a rename to "taken" is refused, as Zigbee2MQTT does for a name in use)."""
 
     def __init__(self, user: str = "", password: str = "") -> None:
         self._user, self._password = user, password
         self.published: list[tuple[str, object]] = []
         self.retained: dict[str, bytes] = {}
         self.device_answers: dict[str, dict] = {}
+        self.bridge_answers = True
         self.logins: list[tuple[str, str]] = []
         self._writers: list[asyncio.StreamWriter] = []
         self._server: asyncio.AbstractServer | None = None
@@ -58,6 +60,8 @@ class FakeMqttBroker:
                     device = topic.removesuffix("/get").split("/", 1)[-1]
                     if topic.endswith("/get") and device in self.device_answers:
                         self.send(topic.removesuffix("/get"), self.device_answers[device])
+                    if "/bridge/request/" in topic and self.bridge_answers:
+                        self._bridge_answer(topic, json.loads(payload))
                 elif kind == PINGREQ:
                     writer.write(MqttPacket.whole(PINGRESP, 0, b""))
                 elif kind == DISCONNECT:
@@ -67,6 +71,14 @@ class FakeMqttBroker:
             pass
         finally:
             writer.close()
+
+    def _bridge_answer(self, topic: str, request: dict) -> None:
+        data = {key: value for key, value in request.items() if key != "transaction"}
+        reply = {"data": data, "status": "ok", "transaction": request.get("transaction")}
+        if data.get("to") == "taken":
+            reply = {"data": {}, "status": "error", "error": "friendly_name 'taken' is already in use",
+                     "transaction": request.get("transaction")}
+        self.send(topic.replace("/bridge/request/", "/bridge/response/"), reply)
 
     def _login(self, body: bytes) -> int:
         """The CONNACK code: 0 or 4 (wrong user name or password)."""

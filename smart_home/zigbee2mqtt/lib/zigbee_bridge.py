@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import json
 from collections.abc import Callable
 from typing import Any, Optional
@@ -21,7 +22,10 @@ class ZigbeeBridge:
         self._client: Optional[MqttClient] = None
         self._base = "zigbee2mqtt"
         self.devices: list[str] = []
+        self.details: dict[str, dict[str, Any]] = {}  # friendly_name → model, vendor, description, ieee_address
         self.states: dict[str, dict[str, Any]] = {}
+        self._answers: dict[str, asyncio.Future] = {}
+        self._transactions = itertools.count(1)
         self._listed = asyncio.Event()
         self._waiting: dict[str, list[asyncio.Future]] = {}
 
@@ -72,6 +76,33 @@ class ZigbeeBridge:
             if answer in waiting:
                 waiting.remove(answer)
 
+    async def request(self, name: str, payload: dict[str, Any], timeout: float = 10.0) -> dict[str, Any]:
+        """A request to Zigbee2MQTT itself (bridge/request/<name>, e.g. device/rename, permit_join) and its
+        answer's data. ValueError with Zigbee2MQTT's own words when it says no."""
+        transaction = f"toolbox-{next(self._transactions)}"
+        answer = asyncio.get_running_loop().create_future()
+        self._answers[transaction] = answer
+        try:
+            await self._need_client().publish(f"{self._base}/bridge/request/{name}",
+                                              json.dumps({**payload, "transaction": transaction}))
+            reply = await asyncio.wait_for(answer, timeout)
+        except asyncio.TimeoutError:
+            raise ValueError(f"Zigbee2MQTT didn't answer {name} (is it running?)") from None
+        finally:
+            self._answers.pop(transaction, None)
+        if reply.get("status") != "ok":
+            raise ValueError(f"Zigbee2MQTT said no: {reply.get('error') or reply}")
+        return reply.get("data") or {}
+
+    async def rename(self, old: str, new: str) -> None:
+        if not new.strip():
+            raise ValueError("A name can't be empty")
+        await self.request("device/rename", {"from": self._device(old), "to": new.strip()})
+
+    async def permit_join(self, seconds: int) -> None:
+        """New devices may join for `seconds` (0: not anymore)."""
+        await self.request("permit_join", {"time": int(seconds)})
+
     async def device_names(self) -> list[str]:
         return list(self.devices)
 
@@ -97,6 +128,9 @@ class ZigbeeBridge:
         if rest == "bridge/devices":
             self._list(payload)
             return
+        if rest.startswith("bridge/response/"):
+            self._answered(payload)
+            return
         if rest.startswith("bridge/") or rest.endswith(NOT_A_DEVICE):
             return
         try:
@@ -117,7 +151,25 @@ class ZigbeeBridge:
         except (UnicodeDecodeError, ValueError):
             return
         if isinstance(devices, list):
-            self.devices = sorted(str(device.get("friendly_name")) for device in devices
-                                  if isinstance(device, dict) and device.get("friendly_name")
-                                  and device.get("type") != "Coordinator")
+            found = [device for device in devices if isinstance(device, dict) and device.get("friendly_name")
+                     and device.get("type") != "Coordinator"]
+            self.devices = sorted(str(device["friendly_name"]) for device in found)
+            self.details = {str(device["friendly_name"]): self._detail(device) for device in found}
             self._listed.set()
+
+    @staticmethod
+    def _detail(device: dict[str, Any]) -> dict[str, Any]:
+        definition = device.get("definition") or {}
+        return {"model": str(definition.get("model") or device.get("model_id") or ""),
+                "vendor": str(definition.get("vendor") or ""),
+                "description": str(definition.get("description") or ""),
+                "ieee_address": str(device.get("ieee_address") or ""), "supported": bool(device.get("supported"))}
+
+    def _answered(self, payload: bytes) -> None:
+        try:
+            reply = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return
+        answer = self._answers.get(str(reply.get("transaction"))) if isinstance(reply, dict) else None
+        if answer is not None and not answer.done():
+            answer.set_result(reply)

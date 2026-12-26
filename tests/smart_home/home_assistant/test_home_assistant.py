@@ -13,6 +13,7 @@ from smart_home.home_assistant.lib.boxes.switch_entity import SwitchEntity
 from smart_home.home_assistant.lib.home_assistant_api import HomeAssistantApi
 from smart_home.home_assistant.lib.home_assistant_connection import HomeAssistantConnection
 from tests.fakes.fake_home_assistant import FakeHomeAssistant
+from tests.fakes.fake_home_assistant_line import FakeHomeAssistantLine
 
 URL = "http://ha.test:8123"
 
@@ -24,7 +25,15 @@ class TestHomeAssistant(unittest.IsolatedAsyncioTestCase):
         self.token.write("good-token")
         self.home = FakeHomeAssistant()
         self.api = HomeAssistantApi(self.token, self.home.transport)
-        self.connection = HomeAssistantConnection(self.api, self.token)
+        self.changes: list[tuple] = []
+        self.lines: list[FakeHomeAssistantLine] = []
+
+        def make_line(*args) -> FakeHomeAssistantLine:
+            self.lines.append(FakeHomeAssistantLine(*args))
+            return self.lines[-1]
+
+        self.connection = HomeAssistantConnection(self.api, self.token, lambda *change: self.changes.append(change),
+                                                  make_socket=make_line)
         self.connection.configure({"url": URL, "enabled": True})
         await self.connection.start()
 
@@ -101,3 +110,18 @@ class TestHomeAssistant(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(NotConnectedError, "switched off"):
                 await self._box(kind).run("light.desk")
         self.assertEqual([], self.home.calls)
+
+    async def test_the_live_line_starts_with_the_address_and_shows_on_the_tab(self) -> None:
+        line = self.lines[0]
+        self.assertEqual(URL, line.started_with)
+        self.assertIn(("Live line", "starting"), self.connection.status.facts)
+        line.come()
+        self.assertIn(("Live line", "yes, changes come at once"), self.connection.status.facts)
+        self.assertIn(("Version", "2026.12.0"), self.connection.status.facts)
+        line.change("light.desk", {"state": "off"}, {"state": "on"})
+        self.assertEqual([("light.desk", {"state": "off"}, {"state": "on"})], self.changes)
+        line.lose("no live line (ConnectionClosed)")
+        self.assertIn(("Live line", "no live line (ConnectionClosed)"), self.connection.status.facts)
+        self.assertTrue(self.connection.status.ok)  # the boxes still work over REST
+        await self.connection.stop()
+        self.assertGreaterEqual(line.stopped, 1)

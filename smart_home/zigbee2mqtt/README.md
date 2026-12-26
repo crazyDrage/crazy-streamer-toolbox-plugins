@@ -12,8 +12,14 @@ instead of the Tuya hub.
 ## Set up
 
 Connections → Zigbee2MQTT: the MQTT server's address and port (1883), a user name and the password if it has a
-login, and Zigbee2MQTT's base topic (`zigbee2mqtt` unless you changed it). Press Connect: it shows how many
-devices Zigbee2MQTT has.
+login, and Zigbee2MQTT's base topic (`zigbee2mqtt` unless you changed it). **Search for the MQTT server** looks
+on this PC and in your network; **Use** fills it in. Press Connect: it shows how many devices Zigbee2MQTT has.
+
+Once connected, the tab lists your Zigbee devices with what they are. Type a new **name** for one and it is
+Zigbee2MQTT's own rename (it shows everywhere; flows that named the old one need the new name).
+**Pair new devices** lets new ones join for 4 minutes.
+
+No websocket needed: MQTT already tells every change at once.
 
 ## Boxes
 
