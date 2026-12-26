@@ -5,6 +5,7 @@ import httpx
 from streamer_toolbox.core.connections.not_connected_error import NotConnectedError
 from streamer_toolbox.core.connections.secret_file import SecretFile
 
+from .shelly_cloud import ShellyCloud
 from .shelly_device import ShellyDevice
 from .shelly_status import ShellyStatus
 
@@ -19,11 +20,15 @@ class ShellyApi:
     login on both and says which one it is. One password for every Shelly that has one; it is kept in its own
     file and taken out of every error text."""
 
-    def __init__(self, password: SecretFile, transport: Optional[httpx.AsyncBaseTransport] = None) -> None:
+    def __init__(self, password: SecretFile, cloud: ShellyCloud,
+                 transport: Optional[httpx.AsyncBaseTransport] = None) -> None:
         self._password = password
+        self.cloud = cloud
         self._transport = transport  # the tests' stand-in
+        self._http: httpx.AsyncClient | None = None  # one for all calls: a new one per call is slow (a search)
         self.username = "admin"      # gen 1's login name (gen 2 is always admin)
-        self.devices: dict[str, ShellyDevice] = {}
+        self.devices: dict[str, ShellyDevice] = {}  # by key: the address, or cloud:<id>
+        self.live: dict[str, dict] = {}            # key → the status a live line keeps up to date
 
     async def find(self, address: str, timeout: float = 3.0) -> ShellyDevice:
         """What answers at `address`: its generation, name and model."""
@@ -34,17 +39,21 @@ class ShellyApi:
         if gen >= 2:
             name = str(info.get("name") or "")
             model = str(info.get("model") or info.get("app") or "")
+            device_id = str(info.get("id") or info.get("mac") or "")
         else:
             model = str(info.get("type") or "")
+            device_id = str(info.get("mac") or "").lower()
             try:
                 settings = await self._send(address, 1, "GET", "/settings", timeout=timeout)
                 name = str(settings.get("name") or "") if isinstance(settings, dict) else ""
             except (ValueError, NotConnectedError):
                 name = ""  # only the name is missing: it still works
-        return ShellyDevice(address, gen, name or model or address, model)
+        # without a name of its own: the model and the end of its MAC, so two of a kind can be told apart
+        mac = str(info.get("mac") or device_id).upper()
+        return ShellyDevice(address, gen, name or f"{model or 'Shelly'} {mac[-4:]}".strip(), model, device_id)
 
     def device(self, wanted: object) -> ShellyDevice:
-        """A found Shelly by its address or its name."""
+        """A Shelly by its key (address, cloud:<id>) or its name."""
         value = str(wanted or "").strip()
         if not value:
             raise ValueError("Pick a Shelly")
@@ -53,21 +62,39 @@ class ShellyApi:
         for device in self.devices.values():
             if device.name.lower() == value.lower() or device.title == value:
                 return device
-        known = ", ".join(device.title for device in self.devices.values()) or "none yet"
+        known = ", ".join(device.name for device in self.devices.values()) or "none yet"
         raise ValueError(f"No Shelly {value!r} under Connections → Shelly (found: {known})")
 
     async def device_names(self) -> dict[str, str]:
-        """address → "Name (address)", for the pickers."""
-        return {address: device.title for address, device in
+        """key → "Name (address)", for the pickers."""
+        return {key: device.title for key, device in
                 sorted(self.devices.items(), key=lambda item: item[1].name.lower())}
 
     async def channels(self, device: ShellyDevice) -> dict[str, dict[str, Any]]:
-        """Every part of the device with its state (ShellyStatus)."""
+        """Every part of the device with its state (ShellyStatus): from its live line when it has one, else
+        asked now (in the network, or Shelly Cloud)."""
+        if device.key in self.live:
+            return ShellyStatus.channels(device.gen, self.live[device.key])
+        return ShellyStatus.channels(device.gen, await self.status(device))
+
+    async def status(self, device: ShellyDevice) -> dict[str, Any]:
+        """The device's own status, asked now."""
+        if device.cloud:
+            return await self.cloud.status(device)
         if device.gen == 1:
             raw = await self.http(device, "/status")
         else:
             raw = await self.rpc(device, "Shelly.GetStatus")
-        return ShellyStatus.channels(device.gen, raw if isinstance(raw, dict) else {})
+        return raw if isinstance(raw, dict) else {}
+
+    async def set_name(self, device: ShellyDevice, name: str) -> None:
+        """Gives the Shelly itself the name (what its app shows)."""
+        if device.cloud:
+            raise ValueError("Shelly Cloud can't rename a Shelly: rename it in the Shelly app")
+        if device.gen == 1:
+            await self.http(device, "/settings", {"name": name})
+        else:
+            await self.rpc(device, "Sys.SetConfig", {"config": {"device": {"name": name}}})
 
     async def rpc(self, device: ShellyDevice, method: str, params: Optional[dict[str, Any]] = None) -> Any:
         """Gen 2 and up: one RPC method, its result."""
@@ -94,8 +121,8 @@ class ShellyApi:
             auth = httpx.DigestAuth(GEN2_USER, password) if gen >= 2 else httpx.BasicAuth(self.username, password)
         query = {key: self._query_value(value) for key, value in (params or {}).items() if value is not None}
         try:
-            async with httpx.AsyncClient(timeout=timeout, transport=self._transport, auth=auth) as client:
-                answer = await client.request(method, base + path, params=query, json=body)
+            answer = await self._client().request(method, base + path, params=query, json=body, auth=auth,
+                                                  timeout=timeout)
         except httpx.HTTPError as e:
             raise NotConnectedError(self._password.hide(f"No Shelly answers at {address} ({type(e).__name__})")) \
                 from None
@@ -111,6 +138,17 @@ class ShellyApi:
             return answer.json()
         except ValueError:
             return answer.text
+
+    def _client(self) -> httpx.AsyncClient:
+        if self._http is None or self._http.is_closed:
+            self._http = httpx.AsyncClient(transport=self._transport, trust_env=False,
+                                           limits=httpx.Limits(max_connections=100, max_keepalive_connections=20))
+        return self._http
+
+    async def close(self) -> None:
+        if self._http is not None:
+            await self._http.aclose()
+            self._http = None
 
     @staticmethod
     def _query_value(value: Any) -> str:

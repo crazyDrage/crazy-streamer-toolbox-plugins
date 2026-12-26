@@ -20,6 +20,9 @@ class SendShellyCommand(ShellyBox):
         self.need_on()
         shelly = self.api.device(device)
         what = str(command or "").strip()
+        if shelly.cloud:
+            raise ValueError(f"{shelly.name} is reached through Shelly Cloud, which takes only switch and light "
+                             "commands: add it from your network for this box")
         if isinstance(params, str):
             try:
                 params = json.loads(params) if params.strip() else {}

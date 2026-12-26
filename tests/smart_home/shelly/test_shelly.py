@@ -1,6 +1,8 @@
 import tempfile
 import unittest
+from ipaddress import IPv4Network
 from pathlib import Path
+from typing import Any
 
 from streamer_toolbox.core.connections.connection_state import ConnectionState
 from streamer_toolbox.core.connections.not_connected_error import NotConnectedError
@@ -10,10 +12,15 @@ from smart_home.shelly.lib.boxes.get_shelly_state import GetShellyState
 from smart_home.shelly.lib.boxes.send_shelly_command import SendShellyCommand
 from smart_home.shelly.lib.boxes.set_shelly_light import SetShellyLight
 from smart_home.shelly.lib.boxes.switch_shelly import SwitchShelly
+from smart_home.shelly.lib.device_book import DeviceBook
 from smart_home.shelly.lib.shelly_api import ShellyApi
+from smart_home.shelly.lib.shelly_cloud import ShellyCloud
 from smart_home.shelly.lib.shelly_connection import ShellyConnection
+from smart_home.shelly.lib.shelly_finder import ShellyFinder
 from smart_home.shelly.lib.shelly_watcher import ShellyWatcher
 from tests.fakes.fake_shellies import GEN1, PLUG, RGBW, FakeShellies
+from tests.fakes.fake_shelly_cloud import CLOUD_ID, KEY, SERVER, FakeShellyCloud
+from tests.fakes.fake_shelly_line import FakeShellyLine
 
 ALL = f"{GEN1}, {PLUG}; {RGBW}"
 
@@ -21,45 +28,92 @@ ALL = f"{GEN1}, {PLUG}; {RGBW}"
 class TestShelly(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.folder = tempfile.TemporaryDirectory()
-        self.password = SecretFile(Path(self.folder.name) / "shelly_password.txt", "Shelly password")
-        self.shellies = FakeShellies()
-        self.api = ShellyApi(self.password, self.shellies.transport)
+        folder = Path(self.folder.name)
+        self.password = SecretFile(folder / "shelly_password.txt", "Shelly password")
+        self.key = SecretFile(folder / "shelly_cloud_key.txt", "Shelly Cloud key")
+        self.shellies, self.cloud = FakeShellies(), FakeShellyCloud()
+        self.slept: list[float] = []
+
+        async def sleep(seconds: float) -> None:
+            self.slept.append(seconds)
+
+        self.api = ShellyApi(self.password, ShellyCloud(self.key, self.cloud.transport, lambda: 0.0, sleep),
+                             self.shellies.transport)
+        self.saved: dict[str, Any] = {}
+        self.book = DeviceBook(lambda: dict(self.saved), self.saved.update)
         self.changes: list[tuple[str, str, bool]] = []
-        self.watcher = ShellyWatcher(self.api, lambda address, channel, part:
-                                     self.changes.append((address, channel, part["on"])))
-        self.connection = ShellyConnection(self.api, self.password, self.watcher)
-        self.connection.configure({"devices": ALL, "username": "admin", "every": "0", "enabled": True})
+        self.pushes: list[tuple[str, str]] = []
+        self.watcher = ShellyWatcher(self.api, lambda key, channel, part:
+                                     self.changes.append((key, channel, part["on"])))
+        FakeShellyLine.made = []
+        self.connection = ShellyConnection(
+            self.api, self.password, self.key, self.book, self.watcher,
+            ShellyFinder(self.api, lambda: [IPv4Network("10.0.0.0/29")]),
+            lambda key, event: self.pushes.append((key, event["event"])), FakeShellyLine)
+        self.connection.configure({"devices": ALL, "username": "admin", "every": "0", "enabled": True,
+                                   "cloud_server": SERVER})
         await self.connection.start()
 
     async def asyncTearDown(self) -> None:
         await self.connection.stop()
+        await self.api.close()
         self.folder.cleanup()
 
     def _box(self, kind: type):
         return next(box for box in self.connection.boxes() if isinstance(box, kind))
 
-    async def test_connect_finds_every_generation_with_its_name(self) -> None:
+    # --- the list of Shellys ---
+
+    async def test_the_old_address_field_becomes_the_list_with_the_shellys_names(self) -> None:
         self.assertTrue(self.connection.status.ok)
-        self.assertEqual({GEN1: f"Lamp ({GEN1})", PLUG: f"Desk plug ({PLUG})", RGBW: f"SNDC-0D4P10WW ({RGBW})"},
+        self.assertEqual({GEN1: f"Lamp ({GEN1})", PLUG: f"Desk plug ({PLUG})", RGBW: f"SNDC-0D4P10WW 7B00 ({RGBW})"},
                          await self._box(SwitchShelly).options["device"]())
-        self.assertIn(("Lamp", f"SHSW-PM · gen 1 · {GEN1}"), self.connection.status.facts)
+        self.assertEqual("shellyplusplugs-aa", self.book.get(PLUG).id)
+        self.assertIn(("Lamp", f"SHSW-PM · {GEN1} · answers"), self.connection.status.facts)
+
+    async def test_a_name_of_his_own_stays_and_can_go_onto_the_shelly(self) -> None:
+        await self.connection.rename(PLUG, "Fan")
+        await self.connection.start()
+        self.assertEqual("Fan", self.book.get(PLUG).name)
+        self.assertEqual("Fan", self.api.device("fan").name)
+        await self.connection.rename(PLUG, "Fan", on_device=True)
+        await self.connection.rename(GEN1, "Ceiling", on_device=True)
+        self.assertEqual([(PLUG, "Sys.SetConfig", {"config": {"device": {"name": "Fan"}}}),
+                          (GEN1, "/settings", {"name": "Ceiling"})], self.shellies.calls)
+        with self.assertRaisesRegex(ValueError, "can't be empty"):
+            await self.connection.rename(PLUG, " ")
+
+    async def test_add_and_remove(self) -> None:
+        await self.connection.remove(RGBW)
+        self.assertEqual([GEN1, PLUG], [device.key for device in self.book.devices()])
+        await self.connection.add_address(f"http://{RGBW}/")
+        self.assertIn(RGBW, self.api.devices)
+        with self.assertRaisesRegex(NotConnectedError, "No Shelly answers at 10.0.0.9"):
+            await self.connection.add_address("10.0.0.9")
+
+    async def test_search_finds_every_shelly_in_the_network(self) -> None:
+        found = await self.connection.finder.search()
+        self.assertEqual([GEN1, PLUG, RGBW], [device.address for device in found])
 
     async def test_one_away_still_connects_and_says_which(self) -> None:
         self.shellies.down.add(RGBW)
-        status = await self.connection.test({"devices": ALL})
+        status = await self.connection.test({"every": "2"})
         self.assertTrue(status.ok)
         self.assertIn(f"No Shelly answers at {RGBW}", status.detail)
         self.shellies.down |= {GEN1, PLUG}
-        status = await self.connection.test({"devices": ALL})
-        self.assertEqual(ConnectionState.ERROR, status.state)
+        self.assertEqual(ConnectionState.ERROR, (await self.connection.test({})).state)
 
-    async def test_no_addresses_and_a_bad_every(self) -> None:
-        self.assertIn("addresses", (await self.connection.test({"devices": " "})).detail)
-        self.assertIn("must be a number", (await self.connection.test({"devices": PLUG, "every": "x"})).detail)
+    async def test_none_yet_and_a_bad_every(self) -> None:
+        self.assertIn("must be a number", (await self.connection.test({"every": "x"})).detail)
+        for device in self.book.devices():
+            self.book.remove(device.key)
+        self.assertIn("No Shelly yet", (await self.connection.test({})).detail)
 
     async def test_addresses_typed_any_way(self) -> None:
         self.assertEqual(["10.0.0.1", "10.0.0.2"],
                          ShellyConnection.addresses("http://10.0.0.1/, 10.0.0.2 10.0.0.1"))
+
+    # --- the boxes ---
 
     async def test_switch_on_each_generation(self) -> None:
         box = self._box(SwitchShelly)
@@ -75,6 +129,15 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "No Shelly 'Kitchen'"):
             await box.run("Kitchen", "on")
 
+    async def test_switch_back_by_the_shellys_own_timer(self) -> None:
+        box = self._box(SwitchShelly)
+        await box.run(PLUG, "toggle", back_after="5")
+        await box.run(GEN1, "on", back_after="2.5")
+        self.assertEqual([(PLUG, "Switch.Set", {"id": 0, "on": True, "toggle_after": 5.0}),
+                          (GEN1, "/relay/0", {"turn": "on", "timer": "2.5"})], self.shellies.calls)
+        with self.assertRaisesRegex(ValueError, "Switch back after must be between"):
+            await box.run(PLUG, "on", back_after="0")
+
     async def test_set_light(self) -> None:
         box = self._box(SetShellyLight)
         await box.run(RGBW, brightness="40", color="#FF8800", seconds="1.5")
@@ -85,19 +148,22 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "it has nothing of that kind"):
             await box.run(PLUG, brightness="10")
 
-    async def test_set_light_gen1_colour_mode(self) -> None:
+    async def test_set_light_gen1_and_cloud_fields(self) -> None:
         self.assertEqual({"turn": "on", "mode": "color", "red": 0, "green": 255, "blue": 0, "gain": 50,
                           "transition": 500}, SetShellyLight._gen1(50, [0, 255, 0], None, 0.5))
         self.assertEqual({"turn": "on", "brightness": 20, "temp": 3000}, SetShellyLight._gen1(20, None, 3000, None))
+        self.assertEqual({"on": True, "mode": "white", "temperature": 2700, "brightness": 10},
+                         SetShellyLight._cloud(10, None, 2000))
 
-    async def test_get_state(self) -> None:
+    async def test_get_state_with_energy(self) -> None:
         box = self._box(GetShellyState)
         plug = await box.run(PLUG)
-        self.assertEqual((False, 12.5, 31.2, "Desk plug"), (plug["on"], plug["power"], plug["temperature"],
-                                                            plug["name"]))
+        self.assertEqual((False, 12.5, 1.5, 230.5, 31.2, "Desk plug"),
+                         (plug["on"], plug["power"], plug["energy"], plug["voltage"], plug["temperature"],
+                          plug["name"]))
         lamp = await box.run(GEN1)
-        self.assertEqual((True, 7.5, 40.1, 0.0), (lamp["on"], lamp["power"], lamp["temperature"],
-                                                  lamp["brightness"]))
+        self.assertEqual((True, 7.5, 2.0, 40.1, 0.0), (lamp["on"], lamp["power"], lamp["energy"],
+                                                       lamp["temperature"], lamp["brightness"]))
         self.assertFalse((await box.run(PLUG, "input:0"))["on"])
 
     async def test_send_command(self) -> None:
@@ -127,7 +193,34 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
         self.assertIn("said no to the password", str(caught.exception))
         self.assertNotIn("wrong-pw", str(caught.exception))
 
-    async def test_watcher_tells_what_was_switched(self) -> None:
+    async def test_switched_off_stops_every_box(self) -> None:
+        self.connection.configure({"enabled": False})
+        for kind in (SwitchShelly, SetShellyLight, GetShellyState):
+            with self.assertRaisesRegex(NotConnectedError, "switched off"):
+                await self._box(kind).run(PLUG)
+        self.assertEqual([], self.shellies.calls)
+
+    # --- live lines and changes ---
+
+    async def test_newer_shellys_get_a_live_line_that_tells_changes_and_pushes(self) -> None:
+        lines = {line.address: line for line in FakeShellyLine.made}
+        self.assertEqual({PLUG, RGBW}, set(lines))
+        self.assertTrue(lines[PLUG].started)
+        lines[PLUG].come({"switch:0": {"id": 0, "output": False}, "input:0": {"id": 0, "state": None}})
+        self.assertIn(("Desk plug", f"SNPL-00112EU · {PLUG} · live"), self.connection.status.facts)
+        lines[PLUG].status({"switch:0": {"output": True, "source": "button"}})
+        lines[PLUG].event({"component": "input:0", "id": 0, "event": "double_push"})
+        lines[PLUG].event({"component": "sys", "event": "config_changed"})
+        self.assertEqual([(PLUG, "switch:0", True)], self.changes)
+        self.assertEqual([(PLUG, "double_push")], self.pushes)
+        self.assertTrue((await self._box(GetShellyState).run(PLUG))["on"])  # from the line, not asked
+        lines[PLUG].lose("cable")
+        self.assertNotIn(PLUG, self.api.live)
+        self.assertIn("live line lost: cable", dict(self.connection.status.facts)["Desk plug"])
+        await self.connection.stop()
+        self.assertTrue(all(line.stopped for line in lines.values()))
+
+    async def test_the_others_are_looked_at(self) -> None:
         await self.watcher.look()
         self.assertEqual([], self.changes)
         self.shellies.plug_on = True
@@ -136,9 +229,28 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
         await self.watcher.look()
         self.assertEqual([(PLUG, "switch:0", True)], self.changes)
 
-    async def test_switched_off_stops_every_box(self) -> None:
-        self.connection.configure({"devices": ALL, "enabled": False})
-        for kind in (SwitchShelly, SetShellyLight, GetShellyState):
-            with self.assertRaisesRegex(NotConnectedError, "switched off"):
-                await self._box(kind).run(PLUG)
-        self.assertEqual([], self.shellies.calls)
+    # --- Shelly Cloud ---
+
+    async def test_cloud_lists_switches_and_reads(self) -> None:
+        self.key.write(KEY)
+        found = await self.connection.cloud_devices()
+        self.assertEqual([(f"cloud:{CLOUD_ID}", 1, "SHSW-PM")], [(d.key, d.gen, d.model) for d in found])
+        await self.connection.add(found[0])
+        self.assertIn((f"SHSW-PM", "SHSW-PM · cloud · Shelly Cloud"), self.connection.status.facts)
+        await self._box(SwitchShelly).run(f"cloud:{CLOUD_ID}", "toggle", back_after="3")
+        self.assertEqual([("/v2/devices/api/set/switch", {"id": CLOUD_ID, "channel": 0, "on": False,
+                                                          "toggle_after": 3.0})], self.cloud.calls)
+        self.assertEqual(3.0, (await self._box(GetShellyState).run(f"cloud:{CLOUD_ID}"))["power"])
+        self.assertTrue(self.slept, "calls to Shelly Cloud wait for each other: one a second")
+        with self.assertRaisesRegex(ValueError, "only switch and light"):
+            await self._box(SendShellyCommand).run(f"cloud:{CLOUD_ID}", "Switch.Set")
+        self.cloud.offline = True
+        with self.assertRaisesRegex(NotConnectedError, "offline in Shelly Cloud"):
+            await self._box(GetShellyState).run(f"cloud:{CLOUD_ID}")
+
+    async def test_cloud_without_key_or_with_a_wrong_one(self) -> None:
+        with self.assertRaisesRegex(ValueError, "No Shelly Cloud key yet"):
+            await self.connection.cloud_devices()
+        self.key.write("old-key")
+        with self.assertRaisesRegex(ValueError, "said no to the key"):
+            await self.connection.cloud_devices()

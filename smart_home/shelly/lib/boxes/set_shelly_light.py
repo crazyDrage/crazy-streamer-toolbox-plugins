@@ -28,6 +28,9 @@ class SetShellyLight(ShellyBox):
         shelly = self.api.device(device)
         part = ShellyStatus.pick(await self.api.channels(shelly), channel, LIGHTS)
         kind, number = part.split(":")
+        if shelly.cloud:
+            await self.api.cloud.light(shelly, int(number), **self._cloud(level, rgb, warmth))
+            return
         if shelly.gen == 1:
             await self.api.http(shelly, f"/light/{number}", self._gen1(level, rgb, warmth, transition))
             return
@@ -45,6 +48,18 @@ class SetShellyLight(ShellyBox):
         if transition is not None:
             params["transition_duration"] = transition
         await self.api.rpc(shelly, f"{RPC_NAMES[kind]}.Set", params)
+
+    @staticmethod
+    def _cloud(level: float | None, rgb: list[int] | None, warmth: float | None) -> dict[str, Any]:
+        """Shelly Cloud's light call: a colour is colour mode, a white is white mode (2700 to 7000 K)."""
+        fields: dict[str, Any] = {"on": True}
+        if rgb is not None:
+            fields.update(mode="color", red=rgb[0], green=rgb[1], blue=rgb[2])
+        elif warmth is not None:
+            fields.update(mode="white", temperature=round(min(max(warmth, 2700), 7000)))
+        if level is not None:
+            fields["brightness"] = round(level)
+        return fields
 
     @staticmethod
     def _gen1(level: float | None, rgb: list[int] | None, warmth: float | None,

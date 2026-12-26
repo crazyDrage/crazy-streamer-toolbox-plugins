@@ -27,6 +27,7 @@ class FakeShellies:
         if path == "/shelly":
             return httpx.Response(200, json={"type": "SHSW-PM", "mac": "AA"} if host == GEN1 else
                                   {"gen": 2, "name": "Desk plug" if host == PLUG else None,
+                                   "id": "shellyplusplugs-aa" if host == PLUG else "shellyrgbw-bb", "mac": "C82E180A7B00",
                                    "model": "SNPL-00112EU" if host == PLUG else "SNDC-0D4P10WW"})
         if self.password and not self._logged_in(host, request):
             return httpx.Response(401, headers={} if host == GEN1 else {
@@ -38,6 +39,7 @@ class FakeShellies:
         if method == "Shelly.GetStatus":
             if host == PLUG:
                 return self._result({"switch:0": {"id": 0, "output": self.plug_on, "apower": 12.5,
+                                                  "voltage": 230.5, "aenergy": {"total": 1500.0},
                                                   "temperature": {"tC": 31.2}},
                                      "input:0": {"id": 0, "state": False}, "sys": {"uptime": 5}})
             return self._result({"rgbw:0": {"id": 0, "output": True, "brightness": 40, "rgb": [255, 0, 0]}})
@@ -48,9 +50,11 @@ class FakeShellies:
 
     def _gen1(self, path: str, params: dict) -> httpx.Response:
         if path == "/settings":
+            if params:
+                self.calls.append((GEN1, path, params))
             return httpx.Response(200, json={"name": "Lamp"})
         if path == "/status":
-            return httpx.Response(200, json={"relays": [{"ison": True}], "meters": [{"power": 7.5}],
+            return httpx.Response(200, json={"relays": [{"ison": True}], "meters": [{"power": 7.5, "total": 120000}],
                                              "tmp": {"tC": 40.1}, "inputs": [{"input": 0}]})
         self.calls.append((GEN1, path, params))
         return httpx.Response(200, json={"ison": True})

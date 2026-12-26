@@ -6,7 +6,8 @@ KINDS = (*OUTPUTS, "cover", "input")
 
 class ShellyStatus:
     """A Shelly's status, the same for every generation: "<kind>:<number>" → on, brightness, power (W),
-    temperature (°C), position (covers) and the device's own words for it (`raw`).
+    energy (kWh so far), voltage (V), current (A), temperature (°C), position (covers) and the device's own
+    words for it (`raw`).
 
     Gen 2 and up already name their parts so ("switch:0", "light:0", ...); gen 1 has lists (relays, lights,
     rollers, inputs), which become switch:N, light:N, cover:N and input:N."""
@@ -38,11 +39,15 @@ class ShellyStatus:
                 continue
             kind = key.split(":")[0]
             temperature = value.get("temperature")
+            energy = value.get("aenergy")
+            total = energy.get("total") if isinstance(energy, dict) else None
             found[key] = {
                 "on": bool(value.get("state")) if kind == "input" else
                 value.get("state") == "open" if kind == "cover" else bool(value.get("output")),
                 "brightness": value.get("brightness"),
                 "power": value.get("apower"),
+                "energy": total / 1000 if isinstance(total, (int, float)) else None,  # Wh → kWh
+                "voltage": value.get("voltage"), "current": value.get("current"),
                 "temperature": temperature.get("tC") if isinstance(temperature, dict) else None,
                 "position": value.get("current_pos"),
                 "raw": value}
@@ -58,18 +63,27 @@ class ShellyStatus:
         def power(i: int) -> Any:
             return meters[i].get("power") if i < len(meters) and isinstance(meters[i], dict) else None
 
+        def energy(i: int) -> Any:
+            """Gen 1 counts watt-minutes."""
+            total = meters[i].get("total") if i < len(meters) and isinstance(meters[i], dict) else None
+            return total / 60000 if isinstance(total, (int, float)) else None
+
+        def more(i: int) -> dict[str, Any]:
+            return {"energy": energy(i), "voltage": raw.get("voltage"), "current": None}
+
         for i, relay in enumerate(raw.get("relays") or []):
             found[f"switch:{i}"] = {"on": bool(relay.get("ison")), "brightness": None, "power": power(i),
-                                    "temperature": temperature, "position": None, "raw": relay}
+                                    "temperature": temperature, "position": None, "raw": relay, **more(i)}
         for i, light in enumerate(raw.get("lights") or []):
             found[f"light:{i}"] = {"on": bool(light.get("ison")),
                                    "brightness": light.get("brightness", light.get("gain")), "power": power(i),
-                                   "temperature": temperature, "position": None, "raw": light}
+                                   "temperature": temperature, "position": None, "raw": light, **more(i)}
         for i, roller in enumerate(raw.get("rollers") or []):
             found[f"cover:{i}"] = {"on": roller.get("state") == "open", "brightness": None, "power": power(i),
                                    "temperature": temperature, "position": roller.get("current_pos"),
-                                   "raw": roller}
+                                   "raw": roller, **more(i)}
         for i, line in enumerate(raw.get("inputs") or []):
             found[f"input:{i}"] = {"on": bool(line.get("input")), "brightness": None, "power": None,
-                                   "temperature": None, "position": None, "raw": line}
+                                   "energy": None, "voltage": None, "current": None, "temperature": None,
+                                   "position": None, "raw": line}
         return found

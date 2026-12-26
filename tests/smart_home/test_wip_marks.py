@@ -6,9 +6,13 @@ from streamer_toolbox.core.connections.secret_file import SecretFile
 
 from smart_home.home_assistant.lib.home_assistant_api import HomeAssistantApi
 from smart_home.home_assistant.lib.home_assistant_connection import HomeAssistantConnection
+from smart_home.shelly.lib.device_book import DeviceBook
 from smart_home.shelly.lib.shelly_api import ShellyApi
 from smart_home.shelly.lib.shelly_changed import ShellyChanged
+from smart_home.shelly.lib.shelly_cloud import ShellyCloud
 from smart_home.shelly.lib.shelly_connection import ShellyConnection
+from smart_home.shelly.lib.shelly_finder import ShellyFinder
+from smart_home.shelly.lib.shelly_pressed import ShellyPressed
 from smart_home.shelly.lib.shelly_watcher import ShellyWatcher
 from smart_home.zigbee2mqtt.lib.device_changed import DeviceChanged
 from smart_home.zigbee2mqtt.lib.zigbee_bridge import ZigbeeBridge
@@ -25,9 +29,13 @@ class TestWipMarks(unittest.TestCase):
     def tearDown(self) -> None:
         self.folder.cleanup()
 
+    def _shelly(self) -> ShellyConnection:
+        api = ShellyApi(self.secret, ShellyCloud(self.secret))
+        return ShellyConnection(api, self.secret, self.secret, DeviceBook(dict, lambda values: None),
+                                ShellyWatcher(api, lambda *_: None), ShellyFinder(api))
+
     def test_every_box_and_trigger_says_wip(self) -> None:
-        shelly = ShellyApi(self.secret)
-        connections = [ShellyConnection(shelly, self.secret, ShellyWatcher(shelly, lambda *_: None)),
+        connections = [self._shelly(),
                        HomeAssistantConnection(HomeAssistantApi(self.secret), self.secret),
                        ZigbeeConnection(ZigbeeBridge(lambda device, data: None), self.secret)]
         boxes = [box for connection in connections for box in connection.boxes()]
@@ -35,13 +43,12 @@ class TestWipMarks(unittest.TestCase):
         for box in boxes:
             self.assertTrue(box.label.endswith(" (WIP)"), box.label)
             self.assertTrue(box.help.startswith("WIP, not tried with a real "), box.help)
-        for trigger in (ShellyChanged, DeviceChanged):
+        for trigger in (ShellyChanged, ShellyPressed, DeviceChanged):
             self.assertTrue(trigger.title.endswith(" (WIP)"), trigger.title)
             self.assertTrue(trigger.description.startswith("WIP"), trigger.description)
 
     def test_a_second_box_list_is_not_marked_twice(self) -> None:
-        shelly = ShellyApi(self.secret)
-        connection = ShellyConnection(shelly, self.secret, ShellyWatcher(shelly, lambda *_: None))
+        connection = self._shelly()
         connection.boxes()
         self.assertEqual(["Switch (WIP)", "Set light (WIP)", "Get state (WIP)", "Send command (WIP)"],
                          [box.label for box in connection.boxes()])
