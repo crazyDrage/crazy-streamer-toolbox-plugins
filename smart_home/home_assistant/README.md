@@ -20,4 +20,4 @@ Smart Life, Hue, Shelly, ... One connection reaches all of it.
 
 The entity fields list what Home Assistant has (lights only in Set light).
 
-Tried against a stand-in, not yet with a real Home Assistant.
+Tried against a stand-in, not yet with a real Home Assistant. Every box and trigger says **WIP** in its title until it is.

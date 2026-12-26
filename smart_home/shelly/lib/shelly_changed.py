@@ -7,8 +7,8 @@ class ShellyChanged(Trigger):
     `data` is everything the part reports."""
 
     event = "changed"
-    title = "Shelly changed"
-    description = "A Shelly was switched on or off, or an input changed"
+    title = "Shelly changed (WIP)"
+    description = "WIP, not tried with a real Shelly yet. A Shelly was switched on or off, or an input changed"
     fields = ("device", "name", "channel", "on", "data")
     icon = "power"
     pick = "device"

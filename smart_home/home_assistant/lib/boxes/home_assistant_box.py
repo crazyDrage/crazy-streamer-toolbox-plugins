@@ -7,7 +7,13 @@ from ..home_assistant_api import HomeAssistantApi
 
 class HomeAssistantBox(Box):
     """What the Home Assistant boxes share: the API, `need_on` from the connection, and the entity picker
-    (`domain`: only lights, ...)."""
+    (`domain`: only lights, ...).
+
+    WIP: none of the boxes is tried with a real Home Assistant yet,
+    so each says so in its title and help line (his 12-26). Take WIP out here once they are."""
+
+    WIP = " (WIP)"
+    UNTRIED = "WIP, not tried with a real Home Assistant yet. "
 
     group = "Home Assistant"
     domain = ""
@@ -16,6 +22,8 @@ class HomeAssistantBox(Box):
     def __init__(self, api: HomeAssistantApi, need_on: Callable[[], None]) -> None:
         self.api = api
         self.need_on = need_on
+        self.label = (self.label or self.name.replace("_", " ").capitalize()) + self.WIP
+        self.help = self.UNTRIED + self.help
         self.options = {"entity": self.entity_names, **self.more_options()}
 
     def more_options(self) -> dict:

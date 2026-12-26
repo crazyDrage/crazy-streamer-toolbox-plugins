@@ -1,7 +1,7 @@
 {
   "id": "zigbee2mqtt",
   "name": "Zigbee2MQTT",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "api_version": 9,
   "description": "Zigbee lights, plugs, buttons and sensors through Zigbee2MQTT: switch them, set brightness and colour, read their state, and start flows when one changes.",
   "author": "crazyDrage & Hex",

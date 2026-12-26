@@ -29,4 +29,4 @@ devices Zigbee2MQTT has.
 **Zigbee device changed**: a device sent its state. Pick the device; `action` is what a button did
 (`single`, `double`, `hold`, ...), `data` everything it sent.
 
-Tried against a stand-in MQTT server, not yet with a real Zigbee2MQTT.
+Tried against a stand-in MQTT server, not yet with a real Zigbee2MQTT. Every box and trigger says **WIP** in its title until it is.

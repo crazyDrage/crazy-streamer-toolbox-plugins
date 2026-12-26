@@ -30,4 +30,4 @@ can be named too: `light:1`, `input:0`, `cover:0`.
 input changes. Its data: `device` (the address), `name`, `channel` (`switch:0`), `on`, and `data`. The toolbox
 looks every 2 seconds (a setting; 0 turns it off), so a short button press can be missed.
 
-Tried against stand-ins, not yet with real Shellys.
+Tried against stand-ins, not yet with real Shellys. Every box and trigger says **WIP** in its title until it is.
