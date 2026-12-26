@@ -23,3 +23,13 @@ about = "Everything set up in Home Assistant (Zigbee, Tuya, Hue, Shelly, ...): s
 author = "crazyDrage & Hex"
 page = "https://github.com/crazyDrage/crazy-streamer-toolbox-plugins/tree/main/smart_home/home_assistant"
 types = ["smart_home"]
+
+[[plugin]]
+id = "shelly"
+name = "Shelly"
+version = "0.1.0"
+download = "https://github.com/crazyDrage/crazy-streamer-toolbox-plugins/releases/download/shelly-v0.1.0/shelly.zip"
+about = "Shelly plugs, relays, dimmers and lights in your home network (gen 1 and newer), without the Shelly cloud: switch them, set lights, read power and temperature, start flows when one is switched"
+author = "crazyDrage & Hex"
+page = "https://github.com/crazyDrage/crazy-streamer-toolbox-plugins/tree/main/smart_home/shelly"
+types = ["smart_home"]

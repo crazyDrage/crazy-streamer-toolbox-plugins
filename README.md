@@ -7,6 +7,7 @@ Plugins for the streamer toolbox. Install them in the toolbox under
 |---|---|---|
 | `smart_home/zigbee2mqtt` | Zigbee2MQTT | Zigbee lights, plugs, buttons and sensors through Zigbee2MQTT |
 | `smart_home/home_assistant` | Home Assistant | everything set up in Home Assistant, with one token |
+| `smart_home/shelly` | Shelly | Shelly plugs, relays, dimmers and lights, straight at their addresses |
 
 ## Layout
 
