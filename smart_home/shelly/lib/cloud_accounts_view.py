@@ -1,3 +1,4 @@
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from nicegui import ui
@@ -6,20 +7,18 @@ from streamer_toolbox.core.connections.not_connected_error import NotConnectedEr
 
 if TYPE_CHECKING:
     from .shelly_connection import ShellyConnection
-    from .shelly_devices_view import ShellyDevicesView
 
 
 class CloudAccountsView:
-    """Shelly Cloud on the connection's tab: as many accounts as he has (his 12-26), each with its name, server
-    and key, and "Get its Shellys", whose list shows under Your Shellys to add from."""
+    """The Shelly Cloud tab of Add a Shelly: as many accounts as he has (his 12-26), each with its name, server
+    and key, and "Get its Shellys" (`get(account_id)` shows them to add)."""
 
-    def __init__(self, connection: "ShellyConnection", devices: "ShellyDevicesView") -> None:
+    def __init__(self, connection: "ShellyConnection", get: Callable[[str], Awaitable[None]]) -> None:
         self._connection = connection
-        self._devices = devices
+        self._get = get
 
     def build(self) -> None:
-        with ui.expansion("Shelly Cloud (for Shellys outside your network)", icon="cloud",
-                          value=bool(self._connection.accounts.accounts())).classes("w-full"):
+        with ui.column().classes("w-full gap-2"):
             ui.label("For each account: Shelly app → User settings → Authorization cloud key shows its server and "
                      "key. The cloud takes one call a second, so Shellys at home are better added from your "
                      "network.").classes("text-xs opacity-60")
@@ -51,7 +50,7 @@ class CloudAccountsView:
                 SecretInput(self._connection.api.keys.cloud(account.id), "Authorization cloud key",
                             saved="Saved. Get its Shellys, or press Connect.")
                 ui.button("Get its Shellys", icon="cloud_download",
-                          on_click=lambda e, a=account.id: self._busy(e.sender, self._devices.from_cloud(a))) \
+                          on_click=lambda e, a=account.id: self._busy(e.sender, self._get(a))) \
                     .props("no-caps outline dense")
 
     def _add(self, name: Any, server: Any) -> None:
@@ -69,12 +68,10 @@ class CloudAccountsView:
             self._connection.change_account(account_id, name, server)
         except ValueError as e:
             ui.notify(str(e), type="negative")
-        self._devices.refresh()
 
     async def _remove(self, account_id: str) -> None:
         await self._connection.remove_account(account_id)
         self._list.refresh()
-        self._devices.refresh()
 
     @staticmethod
     async def _busy(button: Any, work: Any) -> None:

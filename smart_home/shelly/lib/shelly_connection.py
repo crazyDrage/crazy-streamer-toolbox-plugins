@@ -1,10 +1,9 @@
 import asyncio
 import logging
+from dataclasses import replace
 import time
 from collections.abc import Callable
 from typing import Any
-
-from nicegui import ui
 
 from streamer_toolbox.core.connections.connection_base import ConnectionBase
 from streamer_toolbox.core.connections.connection_state import ConnectionState
@@ -32,7 +31,6 @@ from .shelly_watcher import ShellyWatcher
 
 log = logging.getLogger(__name__)
 
-MOST_SECONDS = 3600.0
 SEARCH_GAP = 120.0    # seconds: a Shelly that went away makes a network search at most this often
 LOOK_MOVED = 300.0    # seconds between two looks whether every Shelly still answers at its address
 PUSHES = {"single_push", "double_push", "triple_push", "long_push", "btn_down", "btn_up", "long_single_push",
@@ -84,31 +82,33 @@ class ShellyConnection(ConnectionBase):
         self._mover: asyncio.Task | None = None
 
     def fields(self) -> list[SettingField]:
-        return [SettingField("username", "User name (gen 1)", hint="Only for old (gen 1) Shellys with a login; "
-                                                                   "newer ones always use admin"),
-                SettingField("every", "Look for changes every ... seconds",
-                             hint="Shellys without a live line (gen 1, Shelly Cloud), for the trigger Shelly "
-                                  "changed; 0: never")]
+        return []  # each Shelly has its own login and refresh (its edit button, his 12-26)
 
     def add_gui_settings(self) -> None:
-        from streamer_toolbox.gui.components.secret_input import SecretInput
-
-        from .cloud_accounts_view import CloudAccountsView
         from .shelly_devices_view import ShellyDevicesView
-        SecretInput(self.api.keys.shared, "Password (the one most of your Shellys share)")
-        ui.label("Only if your Shellys have a login. A Shelly with another password gets its own: the key button "
-                 "on its row. Saved in their own files, never shown again.").classes("text-xs opacity-60")
-        view = ShellyDevicesView(self)
-        view.build()
-        CloudAccountsView(self, view).build()
+        ShellyDevicesView(self).build()
 
     # --- what the tab's device list does ---
 
-    async def add_address(self, address: str) -> ShellyDevice:
+    async def add_address(self, address: str, username: str = "admin", password: str = "") -> ShellyDevice:
+        """Adds the Shelly at `address`, with its login if it has one."""
         address = address.strip().removeprefix("http://").removeprefix("https://").rstrip("/")
         if not address:
             raise ValueError("Type its address, e.g. 192.168.1.30")
-        return await self.add(await self.api.find(address))
+        username = username.strip() or "admin"
+        secret = self.api.keys.shared
+        if password:
+            secret = self.api.keys.device(f"new_{address}")
+            secret.write(password)
+        try:
+            found = await self.api.find(address, password=secret, username=username)
+        finally:
+            if password:
+                secret.write("")
+        found = replace(found, username=username)
+        if password:
+            self.api.keys.device(found.key).write(password)
+        return await self.add(found)
 
     async def add(self, device: ShellyDevice) -> ShellyDevice:
         added = self.book.put(device)
@@ -123,8 +123,29 @@ class ShellyConnection(ConnectionBase):
         self._set_status(self._status_now())
 
     async def remove(self, key: str) -> None:
+        found = self.book.get(key)
+        if found is not None:
+            self.api.keys.device(found.key).write("")
         self.book.remove(key)
         await self.reload()
+
+    async def edit(self, key: str, name: str, username: str = "admin", password: str | None = None,
+                   every: object = 2.0, on_device: bool = False) -> ShellyDevice:
+        """What his edit window saves: the name (onto the Shelly itself too if he wants), the login (password
+        None: as it is; "": none) and how often it is looked at."""
+        found = self.book.get(key)
+        if found is None:
+            raise ValueError(f"No Shelly {key!r}")
+        if not name.strip():
+            raise ValueError("A name can't be empty")
+        device = self.book.update(found.key, name=name.strip(), username=username.strip() or "admin",
+                                  every=ShellyDevice.seconds(every))
+        if password is not None:
+            self.api.keys.device(device.key).write(password)
+        if on_device:
+            await self.api.set_name(device, device.name)
+        await self.reload()
+        return device
 
     async def found(self, devices: list[ShellyDevice]) -> list[ShellyDevice]:
         """What a network search found: Shellys on the list that answer at another address now move there.
@@ -198,6 +219,7 @@ class ShellyConnection(ConnectionBase):
     async def start(self) -> None:
         await self._close()
         self._take_old_list()
+        self._move_old_settings()
         self.accounts.take_old(str(self._settings.get("cloud_server") or ""),
                                bool(self.api.keys.cloud(MAIN).read_or_empty()))
         status = await self._check(self._settings)
@@ -208,7 +230,7 @@ class ShellyConnection(ConnectionBase):
         for device in self.api.devices.values():
             if not device.cloud and device.gen >= 2 and self._answers(device.key):
                 self._open(device)
-        self._watcher.start(self._every(self._settings))
+        self._watcher.start()
         self._mover = asyncio.create_task(self._look_moved())
 
     async def stop(self) -> None:
@@ -220,11 +242,6 @@ class ShellyConnection(ConnectionBase):
                 GetShellyState(self.api, self._need_on), SendShellyCommand(self.api, self._need_on)]
 
     async def _check(self, settings: dict[str, Any]) -> ConnectionStatus:
-        try:
-            self._every(settings)
-        except ValueError as e:
-            return ConnectionStatus(ConnectionState.ERROR, str(e))
-        self.api.username = str(settings.get("username") or "admin").strip() or "admin"
         self._sync_clouds()
         devices = self.book.devices()
         if not devices:
@@ -243,7 +260,8 @@ class ShellyConnection(ConnectionBase):
     async def _ask(self, local: list[ShellyDevice]) -> list[ShellyDevice]:
         """Asks each Shelly at its address; returns those that have a MAC and don't answer there (or another
         Shelly does)."""
-        answers = await asyncio.gather(*(self.api.find(device.address, password=self.api.password_of(device))
+        answers = await asyncio.gather(*(self.api.find(device.address, password=self.api.password_of(device),
+                                                       username=device.username)
                                          for device in local), return_exceptions=True)
         away = []
         for device, answer in zip(local, answers, strict=True):
@@ -252,7 +270,8 @@ class ShellyConnection(ConnectionBase):
                     self._reach[device.key] = f"another Shelly ({answer.mac_text}) answers at {device.address}"
                     away.append(device)
                 else:  # its key is its MAC from now on, if it was its address before
-                    self._reach[self.book.put(answer).key] = "answers"
+                    kept = replace(answer, username=device.username, every=device.every)
+                    self._reach[self.book.put(kept).key] = "answers"
             elif isinstance(answer, (ValueError, NotConnectedError)):
                 self._reach[device.key] = str(answer)
                 if device.mac:
@@ -371,6 +390,18 @@ class ShellyConnection(ConnectionBase):
         self._full.clear()
         self._reach.clear()
 
+    def _move_old_settings(self) -> None:
+        """0.2's settings for all Shellys (User name (gen 1), Look for changes every, the shared password) go
+        onto each Shelly, once."""
+        if not self.book.move_old(str(self._settings.get("username") or "admin"), self._settings.get("every", 2)):
+            return
+        shared = self.api.keys.shared.read_or_empty()
+        if shared:
+            for device in self.book.devices():
+                if not device.cloud and not self.has_own_password(device.key):
+                    self.api.keys.device(device.key).write(shared)
+            self.api.keys.shared.write("")
+
     def _take_old_list(self) -> None:
         """0.1's addresses typed into one field become the list (once)."""
         old = str(self._settings.get("devices") or "").strip()
@@ -387,17 +418,6 @@ class ShellyConnection(ConnectionBase):
             if address and address not in found:
                 found.append(address)
         return found
-
-    @staticmethod
-    def _every(settings: dict[str, Any]) -> float:
-        value = str(settings.get("every") or "0").strip().replace(",", ".")
-        try:
-            seconds = float(value)
-        except ValueError:
-            raise ValueError(f"Look for changes every ... seconds must be a number, not {value!r}") from None
-        if not 0 <= seconds <= MOST_SECONDS:
-            raise ValueError(f"Look for changes every ... seconds must be between 0 and {MOST_SECONDS:g}")
-        return seconds if seconds == 0 else max(seconds, 0.5)
 
     def _need_on(self) -> None:
         if not self._settings["enabled"]:

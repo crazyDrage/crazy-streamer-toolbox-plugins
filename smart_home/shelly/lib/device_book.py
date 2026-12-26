@@ -32,7 +32,9 @@ class DeviceBook:
         if old is not None:
             if keep_name and old.name not in ("", old.address):
                 device = device.named(old.name)
-            device = replace(device, address=old.address, was=old.was).moved(device.address)
+            # what he set for it stays: its login name and refresh (his edit window)
+            device = replace(device, address=old.address, was=old.was, username=old.username,
+                             every=old.every).moved(device.address)
             if device == old:
                 return old  # nothing new: no need to write the file again
             devices = [device if d is old else d for d in devices]
@@ -40,6 +42,25 @@ class DeviceBook:
             devices = [*devices, device]
         self._write(devices)
         return device
+
+    def update(self, key: str, **values: object) -> ShellyDevice:
+        """Changes what he set for a Shelly (name, username, every); its key stays."""
+        found = self.get(key)
+        if found is None:
+            raise ValueError(f"No Shelly {key!r}")
+        changed = replace(found, **values)
+        self._write([changed if d == found else d for d in self.devices()])
+        return changed
+
+    def move_old(self, username: str, every: object) -> bool:
+        """0.2's settings for every Shelly at once (the user name for gen 1, Look for changes every) go onto
+        each Shelly (once). True when it happened now."""
+        if self._load().get("moved_settings"):
+            return False
+        devices = [replace(d, username=d.username if d.username != "admin" else (username.strip() or "admin"),
+                           every=ShellyDevice.seconds(every)) for d in self.devices()]
+        self._save({**self._load(), "devices": [d.to_dict() for d in devices], "moved_settings": True})
+        return True
 
     def rename(self, key: str, name: str) -> ShellyDevice:
         found = self.get(key)

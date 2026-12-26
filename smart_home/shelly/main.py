@@ -39,4 +39,5 @@ class ShellyPlugin(ToolboxPlugin):
         ctx.add(pressed)
         ctx.add(ShellyConnection(api, DeviceBook(ctx.settings, ctx.save_settings),
                                  CloudAccountBook(ctx.settings, ctx.save_settings),
-                                 ShellyWatcher(api, shelly_changed), ShellyFinder(api), shelly_pressed))
+                                 ShellyWatcher(api, shelly_changed, pressed=shelly_pressed), ShellyFinder(api),
+                                 shelly_pressed))

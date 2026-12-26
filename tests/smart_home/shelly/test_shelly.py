@@ -19,6 +19,7 @@ from smart_home.shelly.lib.shelly_cloud import ShellyCloud
 from smart_home.shelly.lib.shelly_connection import ShellyConnection
 from smart_home.shelly.lib.shelly_finder import ShellyFinder
 from smart_home.shelly.lib.shelly_keys import ShellyKeys
+from smart_home.shelly.lib.shelly_status import ShellyStatus
 from smart_home.shelly.lib.shelly_watcher import ShellyWatcher
 from smart_home.shelly.lib.shelly_device import ShellyDevice
 from tests.fakes.fake_shellies import GEN1, MACS, PLUG, RGBW, FakeShellies
@@ -54,7 +55,7 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
             ShellyFinder(self.api, lambda: [IPv4Network("10.0.0.0/29")]),
             lambda key, event: self.pushes.append((key, event["event"])), FakeShellyLine,
             make_cloud=lambda key: ShellyCloud(key, self.cloud.transport, lambda: 0.0, sleep))
-        self.connection.configure({"devices": ALL, "username": "admin", "every": "0", "enabled": True,
+        self.connection.configure({"devices": ALL, "username": "admin", "every": "5", "enabled": True,
                                    "cloud_server": SERVER})
         await self.connection.start()
 
@@ -144,8 +145,11 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
         self.shellies.down |= {GEN1, PLUG}
         self.assertEqual(ConnectionState.ERROR, (await self.connection.test({})).state)
 
-    async def test_none_yet_and_a_bad_every(self) -> None:
-        self.assertIn("must be a number", (await self.connection.test({"every": "x"})).detail)
+    async def test_none_yet_and_a_bad_refresh(self) -> None:
+        with self.assertRaisesRegex(ValueError, "must be a number"):
+            await self.connection.edit(BY_MAC[PLUG], "Fan", every="x")
+        with self.assertRaisesRegex(ValueError, "between 0 and 3600"):
+            await self.connection.edit(BY_MAC[PLUG], "Fan", every="9999")
         for device in self.book.devices():
             self.book.remove(device.key)
         self.assertIn("No Shelly yet", (await self.connection.test({})).detail)
@@ -250,6 +254,44 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
         await self.connection.set_password(BY_MAC[GEN1], "")
         self.assertFalse(self.connection.has_own_password(BY_MAC[GEN1]))
 
+    async def test_old_settings_go_onto_each_shelly_once(self) -> None:
+        self.assertEqual({5.0}, {device.every for device in self.book.devices()})  # 0.2's Look for changes every
+        self.assertEqual({"admin"}, {device.username for device in self.book.devices()})
+        self.assertEqual([], self.connection.fields())
+        await self.connection.edit(BY_MAC[GEN1], "Lamp", every="1")
+        await self.connection.start()  # not again
+        self.assertEqual(1.0, self.book.get(GEN1).every)
+
+    async def test_a_shared_password_from_0_2_becomes_each_ones_own(self) -> None:
+        self.saved.pop("moved_settings")
+        self.password.write("old-pw")
+        await self.connection.start()
+        self.assertEqual("", self.password.read_or_empty())
+        self.assertEqual("old-pw", self.keys.device(BY_MAC[PLUG]).read_or_empty())
+        self.assertTrue(all(self.connection.has_own_password(d.key) for d in self.book.devices()))
+
+    async def test_the_edit_window_saves_name_login_and_refresh(self) -> None:
+        self.shellies.passwords[GEN1], self.shellies.gen1_user = "lamp-pw", "boss"
+        await self.connection.edit(BY_MAC[GEN1], "Ceiling", "boss", "lamp-pw", "3.5", on_device=True)
+        lamp = self.book.get(GEN1)
+        self.assertEqual(("Ceiling", "boss", 3.5), (lamp.name, lamp.username, lamp.every))
+        self.assertEqual("lamp-pw", self.keys.device(lamp.key).read_or_empty())
+        self.assertEqual((GEN1, "/settings", {"name": "Ceiling"}), self.shellies.calls[-1])
+        await self.connection.edit(BY_MAC[GEN1], "Ceiling", "boss", None, 3.5)  # None: the password stays
+        self.assertTrue(self.connection.has_own_password(lamp.key))
+        await self.connection.edit(BY_MAC[GEN1], "Ceiling", "boss", "", 3.5)
+        self.assertFalse(self.connection.has_own_password(lamp.key))
+        with self.assertRaisesRegex(ValueError, "can't be empty"):
+            await self.connection.edit(BY_MAC[GEN1], " ")
+
+    async def test_add_by_address_with_its_login(self) -> None:
+        await self.connection.remove(BY_MAC[GEN1])
+        self.shellies.passwords[GEN1] = "lamp-pw"
+        added = await self.connection.add_address(GEN1, "admin", "lamp-pw")
+        self.assertEqual("Lamp", added.name)  # its /settings answered with the login
+        self.assertEqual("lamp-pw", self.keys.device(added.key).read_or_empty())
+        self.assertEqual([], [f for f in Path(self.folder.name).iterdir() if "new_" in f.name and f.read_text()])
+
     async def test_switched_off_stops_every_box(self) -> None:
         self.connection.configure({"enabled": False})
         for kind in (SwitchShelly, SetShellyLight, GetShellyState):
@@ -278,13 +320,36 @@ class TestShelly(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(line.stopped for line in lines.values()))
 
     async def test_the_others_are_looked_at(self) -> None:
-        await self.watcher.look()
+        await self.watcher.look(everyone=True)
         self.assertEqual([], self.changes)
         self.shellies.plug_on = True
-        await self.watcher.look()
+        await self.watcher.look(everyone=True)
         self.shellies.down.add(GEN1)
-        await self.watcher.look()
+        await self.watcher.look(everyone=True)
         self.assertEqual([(BY_MAC[PLUG], "switch:0", True)], self.changes)
+
+    async def test_pushes_seen_by_a_look_gen1_wall_switch_button_and_a_plugs_own_button(self) -> None:
+        pushes: list[tuple[str, str, str]] = []
+        watcher = ShellyWatcher(self.api, lambda *change: None,
+                                pressed=lambda key, event: pushes.append((key, event["component"], event["event"])))
+
+        def gen1(state: int, count: int = 0, event: str = "") -> dict:
+            return ShellyStatus.channels(1, {"relays": [{"ison": True, "source": "input"}],
+                                             "inputs": [{"input": state, "event": event, "event_cnt": count}]})
+
+        watcher.seen("lamp", gen1(1))
+        watcher.seen("lamp", gen1(0))  # his wall switch (edge) flipped
+        watcher.seen("lamp", gen1(1))
+        watcher.seen("lamp", gen1(1, 4, "S"))  # a button (momentary): the count went up
+        watcher.seen("lamp", gen1(1, 5, "L"))
+        watcher.seen("lamp", gen1(1, 5, "L"))  # nothing new
+        plug = {"switch:0": {"id": 0, "output": False, "source": "init"}}
+        watcher.seen("plug", ShellyStatus.channels(2, plug))
+        watcher.seen("plug", ShellyStatus.channels(2, {"switch:0": {"id": 0, "output": True, "source": "button"}}))
+        watcher.seen("plug", ShellyStatus.channels(2, {"switch:0": {"id": 0, "output": False, "source": "http"}}))
+        self.assertEqual([("lamp", "input:0", "switched_off"), ("lamp", "input:0", "switched_on"),
+                          ("lamp", "input:0", "single_push"), ("lamp", "input:0", "long_push"),
+                          ("plug", "switch:0", "button")], pushes)
 
     # --- Shelly Cloud ---
 

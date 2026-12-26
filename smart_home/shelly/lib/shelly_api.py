@@ -27,13 +27,13 @@ class ShellyApi:
         self.clouds: dict[str, ShellyCloud] = {}  # by CloudAccount id; the connection keeps it in step
         self._transport = transport  # the tests' stand-in
         self._http: httpx.AsyncClient | None = None  # one for all calls: a new one per call is slow (a search)
-        self.username = "admin"      # gen 1's login name (gen 2 is always admin)
         self.devices: dict[str, ShellyDevice] = {}  # by key: the address, or cloud:<id>
         self.live: dict[str, dict] = {}            # key → the status a live line keeps up to date
 
-    async def find(self, address: str, timeout: float = 3.0, password: SecretFile | None = None) -> ShellyDevice:
-        """What answers at `address`: its generation, name and model (`password`: the one of the Shelly that
-        should be there, for gen 1's /settings)."""
+    async def find(self, address: str, timeout: float = 3.0, password: SecretFile | None = None,
+                   username: str = "admin") -> ShellyDevice:
+        """What answers at `address`: its generation, name and model (`password`, `username`: the login of the
+        Shelly that should be there, for gen 1's /settings)."""
         password = password or self.keys.shared
         info = await self._send(address, 1, "GET", "/shelly", password, timeout=timeout)
         if not isinstance(info, dict) or not ({"gen", "type", "model"} & set(info)):
@@ -47,7 +47,8 @@ class ShellyApi:
             model = str(info.get("type") or "")
             device_id = str(info.get("mac") or "").lower()
             try:
-                settings = await self._send(address, 1, "GET", "/settings", password, timeout=timeout)
+                settings = await self._send(address, 1, "GET", "/settings", password, timeout=timeout,
+                                            username=username)
                 name = str(settings.get("name") or "") if isinstance(settings, dict) else ""
             except (ValueError, NotConnectedError):
                 name = ""  # only the name is missing: it still works
@@ -121,7 +122,7 @@ class ShellyApi:
     async def rpc(self, device: ShellyDevice, method: str, params: Optional[dict[str, Any]] = None) -> Any:
         """Gen 2 and up: one RPC method, its result."""
         answer = await self._send(device.address, device.gen, "POST", "/rpc", self.password_of(device),
-                                  body={"id": 1, "method": method, "params": params or {}})
+                                  body={"id": 1, "method": method, "params": params or {}}, username=device.username)
         if isinstance(answer, dict) and answer.get("error"):
             error = answer["error"]
             message = error.get("message", error) if isinstance(error, dict) else error
@@ -131,17 +132,19 @@ class ShellyApi:
     async def http(self, device: ShellyDevice, path: str, params: Optional[dict[str, Any]] = None) -> Any:
         """Gen 1: one GET, its answer."""
         return await self._send(device.address, device.gen, "GET", "/" + path.lstrip("/"), self.password_of(device),
-                                params=params)
+                                params=params, username=device.username)
 
     async def _send(self, address: str, gen: int, method: str, path: str, secret: SecretFile,
-                    params: Optional[dict[str, Any]] = None, body: Any = None, timeout: float = 5.0) -> Any:
+                    params: Optional[dict[str, Any]] = None, body: Any = None, timeout: float = 5.0,
+                    username: str = "admin") -> Any:
         base = address.strip().rstrip("/")
         if not base.startswith(("http://", "https://")):
             base = "http://" + base
         password = secret.read_or_empty()
         auth: Optional[httpx.Auth] = None
         if password:
-            auth = httpx.DigestAuth(GEN2_USER, password) if gen >= 2 else httpx.BasicAuth(self.username, password)
+            auth = httpx.DigestAuth(GEN2_USER, password) if gen >= 2 else \
+                httpx.BasicAuth(username or "admin", password)
         query = {key: self._query_value(value) for key, value in (params or {}).items() if value is not None}
         try:
             answer = await self._client().request(method, base + path, params=query, json=body, auth=auth,
@@ -150,10 +153,10 @@ class ShellyApi:
             raise NotConnectedError(secret.hide(f"No Shelly answers at {address} ({type(e).__name__})")) \
                 from None
         if answer.status_code == 401:
-            raise ValueError(f"The Shelly at {address} wants a password: type it under Connections → Shelly"
+            raise ValueError(f"The Shelly at {address} wants a password: Connections → Shelly → its edit button"
                              if not password else
                              f"The Shelly at {address} said no to the password (the user is "
-                             f"{GEN2_USER if gen >= 2 else self.username})")
+                             f"{GEN2_USER if gen >= 2 else username or 'admin'})")
         if answer.status_code >= 400:
             raise ValueError(secret.hide(f"The Shelly at {address} answered {answer.status_code} to "
                                                  f"{path}: {answer.text[:200]}"))
