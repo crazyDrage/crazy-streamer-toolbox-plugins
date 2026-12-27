@@ -71,8 +71,8 @@ at the action with the same name and tick it on. Then Shelly button pushed (`swi
 When the next look sees the same push, the flow still starts once.
 
 The address is `http://<this PC>:<port>/connections/shelly/in/<MAC>.<action>?key=<key>`: the toolbox must be
-open for other devices (Settings → Other devices), and it needs a toolbox that takes such calls (newer than
-v0.7.1). The key is the plugin's `action_key` (Plugins → Shelly); a new one stops the old addresses.
+open for other devices (Settings → Other devices), and it needs a toolbox that takes such calls (v0.8.0
+or newer). The key is the plugin's `action_key` (Plugins → Shelly); a new one stops the old addresses.
 
 Tried 12-26 with a Shelly 1 (gen 1), a Plus Plug S and a Power Strip Gen4: search, live lines, Switch with
 Switch back after, Get state, and Shelly changed; 12-27 (0.2.1) a Shelly found again at a new address. Not yet tried: a login, Shelly Cloud, button pushes, lights.
